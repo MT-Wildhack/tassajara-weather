@@ -2,9 +2,8 @@ name: Tassajara Hourly Microclimate & MOS Pipeline
 
 on:
   schedule:
-    # Minute 17 every hour UTC (off-peak to avoid top-of-hour GitHub scheduler throttling) (after top-of-hour Davis VP2 & RAWS logger commits)
-    - cron: "17 * * * *"
     # Weekly Sunday 11:25 UTC (03:25 AM PST / 04:25 AM PDT) MOS retraining
+    # (Hourly runs are triggered externally via workflow_dispatch from cron-job.org at minute :05)
     - cron: "25 11 * * 0"
   workflow_dispatch:
     inputs:
@@ -19,7 +18,7 @@ on:
       retrain_only:
         description: "Fast retrain MOS ensemble on existing SQLite archive (--skip-fetch)"
         required: false
-        default: "true"
+        default: "false"
         type: choice
         options:
           - "true"
@@ -127,7 +126,7 @@ jobs:
             fi
 
             TIMESTAMP_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-            if [ "${{ github.event.schedule }}" = "25 11 * * 0" ]; then
+            if [ "${IS_WEEKLY}" = "true" ]; then
               git commit -m "chore(model): weekly MOS ensemble retrain & database update [${TIMESTAMP_UTC}] [skip ci]"
             else
               git commit -m "chore(telemetry): update tassajara_weather.db and MOS weights [${TIMESTAMP_UTC}] [skip ci]"
@@ -146,3 +145,7 @@ jobs:
 
           echo "Failed to push after 3 attempts."
           exit 1
+EOF
+git add .github/workflows/hourly_weather.yml
+git commit -m "ci: switch hourly trigger to external workflow_dispatch and default retrain_only to false"
+git push origin main
