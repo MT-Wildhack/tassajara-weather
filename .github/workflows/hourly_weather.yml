@@ -145,7 +145,3 @@ jobs:
 
           echo "Failed to push after 3 attempts."
           exit 1
-EOF
-git add .github/workflows/hourly_weather.yml
-git commit -m "ci: switch hourly trigger to external workflow_dispatch and default retrain_only to false"
-git push origin main
