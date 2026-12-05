@@ -383,12 +383,13 @@ class TassajaraMOSCorrector:
         self.conformal_pad_low_c = 0.0
         self.conformal_pad_high_c = 0.0
         self.qpf_uses_log_ratio = True
+        self.qpf_duan_smearing = 1.0
         self.oof_predictions_df = None
 
     def _fit_hydro_models(self, X_tr: pd.DataFrame, y_p_tr: pd.Series):
         y_wet = (y_p_tr >= TIPPING_BUCKET_MM).astype(int)
         if int(y_wet.sum()) < 30 or len(np.unique(y_wet)) < 2:
-            return None, None, None
+            return None, None, None, 1.0
 
         clf_base = HistGradientBoostingClassifier(
             max_iter=250, learning_rate=0.04, max_leaf_nodes=25,
@@ -422,8 +423,27 @@ class TassajaraMOSCorrector:
         X_wet = X_tr.loc[wet_mask]
         y_wet_vals = y_p_tr.loc[wet_mask].values
         q_raw_wet = np.clip(X_wet["nws_qpf_1hr_mm"].values, 0.0, None)
-        # Bounded log-ratio target preserves linear scaling into extreme Atmospheric River intensities
-        z_target = np.clip(np.log((y_wet_vals + 0.5) / (q_raw_wet + 0.5)), -1.2, 0.85)
+        # Widened log-ratio target captures heavy AR ratios without truncating storm peaks
+        z_target = np.clip(np.log((y_wet_vals + 0.5) / (q_raw_wet + 0.5)), -1.2, 1.25)
+
+        # Fold-internal OOF Duan smearing factor (strictly capped at [1.0, 1.20], zero outer leakage)
+        duan_smear = 1.0
+        if len(X_wet) >= 40:
+            oof_z_resids = []
+            for w_tr, w_va in TimeSeriesSplit(n_splits=3).split(X_wet):
+                if len(w_tr) < 15 or len(w_va) < 5:
+                    continue
+                m_tmp = HistGradientBoostingRegressor(
+                    loss="squared_error", max_iter=300, learning_rate=0.04,
+                    max_leaf_nodes=20, min_samples_leaf=12, l2_regularization=2.5, random_state=42,
+                )
+                m_tmp.fit(X_wet.iloc[w_tr], z_target[w_tr])
+                z_va_hat = np.clip(m_tmp.predict(X_wet.iloc[w_va]), -1.2, 1.25)
+                oof_z_resids.extend((z_target[w_va] - z_va_hat).tolist())
+            if oof_z_resids:
+                raw_smear = float(np.mean(np.exp(np.clip(oof_z_resids, -1.5, 1.5))))
+                duan_smear = round(float(np.clip(raw_smear, 1.0, 1.20)), 4)
+
         m_qpf = HistGradientBoostingRegressor(
             loss="squared_error", max_iter=300, learning_rate=0.04,
             max_leaf_nodes=20, min_samples_leaf=12, l2_regularization=2.5, random_state=42,
@@ -434,7 +454,7 @@ class TassajaraMOSCorrector:
         )
         m_qpf.fit(X_wet, z_target)
         m_p90.fit(X_wet, z_target)
-        return m_pop, m_qpf, m_p90
+        return m_pop, m_qpf, m_p90, duan_smear
 
     @staticmethod
     def _augment_training_leads(
@@ -478,7 +498,7 @@ class TassajaraMOSCorrector:
         return X_out, y_out
 
     def _blend_hydro_predictions(
-        self, X_fut: pd.DataFrame, m_pop, m_qpf, m_p90
+        self, X_fut: pd.DataFrame, m_pop, m_qpf, m_p90, duan_smear: float = 1.0
     ) -> pd.DataFrame:
         phys_df = analytical_hydro_hurdle_fallback(X_fut)
         if m_pop is None or m_qpf is None or m_p90 is None:
@@ -487,7 +507,7 @@ class TassajaraMOSCorrector:
         X_aligned = X_fut[self.feature_names] if self.feature_names else X_fut
         prob_wet = np.clip(m_pop.predict_proba(X_aligned)[:, 1], 0.0, 1.0)
         mos_pop_pct = np.clip(
-            0.45 * (prob_wet * 100.0) + 0.55 * phys_df["mos_pop_pct"].values,
+            0.60 * (prob_wet * 100.0) + 0.40 * phys_df["mos_pop_pct"].values,
             0.0,
             100.0,
         )
@@ -499,9 +519,10 @@ class TassajaraMOSCorrector:
             else np.zeros(len(X_fut))
         )
         if getattr(self, "qpf_uses_log_ratio", False):
-            z_mean = np.clip(m_qpf.predict(X_aligned), -1.2, 0.85)
-            z_p90 = np.maximum(z_mean, np.clip(m_p90.predict(X_aligned), -1.2, 1.15))
-            cond_qpf = np.maximum(0.0, (raw_qpf_arr + 0.5) * np.exp(z_mean) - 0.5)
+            smear = float(np.clip(duan_smear, 1.0, 1.20))
+            z_mean = np.clip(m_qpf.predict(X_aligned), -1.2, 1.25)
+            z_p90 = np.maximum(z_mean, np.clip(m_p90.predict(X_aligned), -1.2, 1.45))
+            cond_qpf = np.maximum(0.0, (raw_qpf_arr + 0.5) * np.exp(z_mean) * smear - 0.5)
             cond_p90 = np.maximum(cond_qpf, (raw_qpf_arr + 0.5) * np.exp(z_p90) - 0.5)
         else:
             cond_qpf = np.clip(m_qpf.predict(X_aligned), 0.0, None)
@@ -578,6 +599,7 @@ class TassajaraMOSCorrector:
         tscv = TimeSeriesSplit(n_splits=5, gap=embargo)
         raw_rmse_list, mos_rmse_list, raw_mae_list, mos_mae_list = [], [], [], []
         cqr_low_scores, cqr_high_scores = [], []
+        fold_cqr_low, fold_cqr_high = [], []
         oof_qpf_true, oof_qpf_raw, oof_qpf_mos = [], [], []
         oof_wet_true, oof_pop_raw, oof_pop_mos = [], [], []
         oof_frames = []
@@ -601,8 +623,12 @@ class TassajaraMOSCorrector:
             pred_p10 = np.minimum(self.model_p10.predict(X_te), pred_err - 0.35)
             pred_p90 = np.maximum(self.model_p90.predict(X_te), pred_err + 0.35)
 
-            cqr_low_scores.extend((pred_p10 - y_te.values).tolist())
-            cqr_high_scores.extend((y_te.values - pred_p90).tolist())
+            f_low = pred_p10 - y_te.values
+            f_high = y_te.values - pred_p90
+            fold_cqr_low.append(f_low)
+            fold_cqr_high.append(f_high)
+            cqr_low_scores.extend(f_low.tolist())
+            cqr_high_scores.extend(f_high.tolist())
 
             actual_te = df_sorted["actual_temp_c"].iloc[test_idx]
             raw_fc_te = df_sorted["nws_temp_c"].iloc[test_idx]
@@ -614,8 +640,8 @@ class TassajaraMOSCorrector:
             mos_mae_list.append(mean_absolute_error(actual_te, mos_fc_te))
 
             # Out-of-fold hydrological validation
-            m_pop_f, m_qpf_f, m_p90_f = self._fit_hydro_models(X_tr, y_precip.iloc[train_idx])
-            h_oof = self._blend_hydro_predictions(X_te, m_pop_f, m_qpf_f, m_p90_f)
+            m_pop_f, m_qpf_f, m_p90_f, smear_f = self._fit_hydro_models(X_tr, y_precip.iloc[train_idx])
+            h_oof = self._blend_hydro_predictions(X_te, m_pop_f, m_qpf_f, m_p90_f, duan_smear=smear_f)
             oof_qpf_true.extend(y_precip.iloc[test_idx].tolist())
             oof_qpf_raw.extend(X_te["nws_qpf_1hr_mm"].tolist())
             oof_qpf_mos.extend(h_oof["mos_qpf_mm"].tolist())
@@ -635,6 +661,19 @@ class TassajaraMOSCorrector:
             fold_df["mos_qpf_p90_mm"] = h_oof["mos_qpf_p90_mm"].values
             oof_frames.append(fold_df)
             last_fold_state = (X_te.copy(), y_te.copy(), y_precip.iloc[test_idx].copy(), m_qpf_f)
+
+        # Apply leave-one-fold-out CQR pads to stored OOF bounds (no self-fold leakage)
+        if len(oof_frames) >= 2:
+            for i, f_df in enumerate(oof_frames):
+                other_lo = np.concatenate([fold_cqr_low[j] for j in range(len(oof_frames)) if j != i])
+                other_hi = np.concatenate([fold_cqr_high[j] for j in range(len(oof_frames)) if j != i])
+                pad_lo_i = float(np.clip(np.percentile(other_lo, 90), -0.5, 2.5))
+                pad_hi_i = float(np.clip(np.percentile(other_hi, 90), -0.5, 2.5))
+                corr_v = f_df["corrected_temp_c"].values
+                half_lo = np.maximum(0.35, (corr_v - f_df["corrected_temp_p10_c"].values) + pad_lo_i)
+                half_hi = np.maximum(0.35, (f_df["corrected_temp_p90_c"].values - corr_v) + pad_hi_i)
+                f_df["corrected_temp_p10_c"] = np.round(corr_v - half_lo, 2)
+                f_df["corrected_temp_p90_c"] = np.round(corr_v + half_hi, 2)
 
         self.oof_predictions_df = pd.concat(oof_frames, axis=0) if oof_frames else pd.DataFrame()
 
@@ -659,7 +698,7 @@ class TassajaraMOSCorrector:
                 wet_f5_idx = y_p_f5[y_p_f5 >= TIPPING_BUCKET_MM].index
                 if m_qpf_f5 is not None and len(wet_f5_idx) >= 20:
                     q_raw_f5 = np.clip(X_f5.loc[wet_f5_idx, "nws_qpf_1hr_mm"].values, 0.0, None)
-                    z_f5 = np.clip(np.log((y_p_f5.loc[wet_f5_idx].values + 0.5) / (q_raw_f5 + 0.5)), -1.2, 0.85)
+                    z_f5 = np.clip(np.log((y_p_f5.loc[wet_f5_idx].values + 0.5) / (q_raw_f5 + 0.5)), -1.2, 1.25)
                     perm_h = permutation_importance(
                         m_qpf_f5, X_f5.loc[wet_f5_idx], z_f5,
                         scoring="neg_root_mean_squared_error", n_repeats=4, random_state=42,
@@ -686,13 +725,15 @@ class TassajaraMOSCorrector:
         self.model_p10.fit(X_full_aug, y_full_aug, sample_weight=w_full_aug)
         self.model_p90.fit(X_full_aug, y_full_aug, sample_weight=w_full_aug)
 
-        m_pop, m_qpf, m_p90 = self._fit_hydro_models(X, y_precip)
+        m_pop, m_qpf, m_p90, duan_smear = self._fit_hydro_models(X, y_precip)
         if m_pop is not None:
             self.model_pop = m_pop
             self.model_qpf_mean = m_qpf
             self.model_qpf_p90 = m_p90
+            self.qpf_duan_smearing = duan_smear
             self.precip_ml_trained = True
         else:
+            self.qpf_duan_smearing = 1.0
             self.precip_ml_trained = False
 
         # Honest OOF hydrological metrics
@@ -732,7 +773,11 @@ class TassajaraMOSCorrector:
             return analytical_hydro_hurdle_fallback(X_fut)
         try:
             return self._blend_hydro_predictions(
-                X_fut, self.model_pop, self.model_qpf_mean, self.model_qpf_p90
+                X_fut,
+                self.model_pop,
+                self.model_qpf_mean,
+                self.model_qpf_p90,
+                duan_smear=float(getattr(self, "qpf_duan_smearing", 1.0)),
             )
         except Exception:
             return analytical_hydro_hurdle_fallback(X_fut)
@@ -787,23 +832,34 @@ def compute_diurnal_ewma_bias(
     conn,
     anchor_utc_iso: str,
     lookback_days: int = 14,
-    half_life_days: float = 5.0,
-    shrinkage_n0: float = 6.0,
-    max_abs_bias_c: float = 3.5,
+    half_life_days: float = 3.0,
+    shrinkage_n0: float = 12.0,
+    max_abs_bias_c: float = 1.5,
+    huber_clip_c: float = 3.0,
+    min_eff_weight: float = 4.0,
 ) -> dict:
     """
-    Causal 14-day Diurnal EWMA residual bias estimator across six 4-hour PST/PDT blocks.
-    Evaluates strictly pre-EWMA dual-baseline residuals (actual - unadjusted_mos) on
-    valid_time_utc < anchor_utc_iso to prevent feedback oscillation or leakage.
+    Hardened causal 14-day Diurnal EWMA residual bias estimator across six 4-hour PST/PDT blocks.
+    Evaluates strictly pre-EWMA, Open-Meteo-backed dual-baseline residuals (actual - unadjusted_mos)
+    on valid_time_utc < anchor_utc_iso with Huber clipping and minimum effective weight gating.
     """
     try:
         m_cols = {r[1] for r in conn.execute("PRAGMA table_info(mos_corrected_forecasts)").fetchall()}
         if "ewma_bias_applied_c" not in m_cols:
             return {}
+        nws_cols = {r[1] for r in conn.execute("PRAGMA table_info(nws_forecasts)").fetchall()}
+        om_join_sql = (
+            "INNER JOIN nws_forecasts f "
+            "ON m_raw.issue_time_utc = f.issue_time_utc "
+            "AND m_raw.valid_time_utc = f.valid_time_utc "
+            "AND f.om_temp_c IS NOT NULL"
+            if "om_temp_c" in nws_cols
+            else ""
+        )
         anchor_dt = pd.to_datetime(anchor_utc_iso, utc=True)
         start_iso = (anchor_dt - pd.Timedelta(days=int(lookback_days))).isoformat()
         df_res = pd.read_sql_query(
-            """
+            f"""
             SELECT
                 o.valid_time_utc,
                 o.temp_c AS actual_temp_c,
@@ -812,19 +868,20 @@ def compute_diurnal_ewma_bias(
             FROM local_observations o
             JOIN (
                 SELECT
-                    valid_time_utc,
-                    issue_time_utc,
-                    corrected_temp_c,
-                    ewma_bias_applied_c,
+                    m_raw.valid_time_utc,
+                    m_raw.issue_time_utc,
+                    m_raw.corrected_temp_c,
+                    m_raw.ewma_bias_applied_c,
                     ROW_NUMBER() OVER (
-                        PARTITION BY valid_time_utc
+                        PARTITION BY m_raw.valid_time_utc
                         ORDER BY
-                            ABS((julianday(valid_time_utc) - julianday(issue_time_utc)) * 24.0 - 6.0) ASC,
-                            issue_time_utc DESC
+                            ABS((julianday(m_raw.valid_time_utc) - julianday(m_raw.issue_time_utc)) * 24.0 - 6.0) ASC,
+                            m_raw.issue_time_utc DESC
                     ) AS rn
-                FROM mos_corrected_forecasts
-                WHERE model_version = 'MOS_GBM_v4_DUAL'
-                  AND issue_time_utc < valid_time_utc
+                FROM mos_corrected_forecasts m_raw
+                {om_join_sql}
+                WHERE m_raw.model_version = 'MOS_GBM_v4_DUAL'
+                  AND m_raw.issue_time_utc < m_raw.valid_time_utc
             ) m ON o.valid_time_utc = m.valid_time_utc AND m.rn = 1
             WHERE o.temp_c IS NOT NULL
               AND o.qc_flag = 'OK'
@@ -844,7 +901,11 @@ def compute_diurnal_ewma_bias(
         age_days = np.maximum(0.0, (anchor_dt - dt_v).dt.total_seconds().values / 86400.0)
         weights = np.exp(-np.log(2.0) * age_days / float(half_life_days))
         unadj_c = df_res["corrected_temp_c"].values - df_res["ewma_bias_applied_c"].values
-        resid_c = df_res["actual_temp_c"].values - unadj_c
+        resid_c = np.clip(
+            df_res["actual_temp_c"].values - unadj_c,
+            -float(huber_clip_c),
+            float(huber_clip_c),
+        )
 
         bias_by_block = {}
         for b in range(6):
@@ -852,8 +913,11 @@ def compute_diurnal_ewma_bias(
             if not np.any(mask):
                 continue
             w_b = weights[mask]
+            w_sum = float(np.sum(w_b))
+            if w_sum < float(min_eff_weight):
+                continue
             r_b = resid_c[mask]
-            val = float(np.sum(w_b * r_b) / (np.sum(w_b) + float(shrinkage_n0)))
+            val = float(np.sum(w_b * r_b) / (w_sum + float(shrinkage_n0)))
             bias_by_block[int(b)] = round(float(np.clip(val, -max_abs_bias_c, max_abs_bias_c)), 3)
         return bias_by_block
     except Exception:
@@ -865,6 +929,8 @@ def predict_dual_baseline_with_ewma(
     df_future: pd.DataFrame,
     ewma_bias_by_block: dict = None,
     om_weight: float = 0.50,
+    nws_fallback_weight: float = 0.50,
+    use_ewma: bool = True,
 ) -> pd.DataFrame:
     """
     Dual-Baseline Consensus + Adaptive Diurnal EWMA:
@@ -914,12 +980,20 @@ def predict_dual_baseline_with_ewma(
     half_high = np.maximum(0.35, preds_om["corrected_temp_p90_c"].values - mos_om_c)
 
     w_om = float(np.clip(om_weight, 0.0, 1.0))
-    blended_c = np.where(has_om.values, w_om * mos_om_c + (1.0 - w_om) * raw_nws_t, raw_nws_t)
+    w_fb = float(np.clip(nws_fallback_weight, 0.0, 1.0))
+    # When Open-Meteo is missing, retain damped MOS-on-NWS correction instead of raw uncorrected NWS
+    blended_c = np.where(
+        has_om.values,
+        w_om * mos_om_c + (1.0 - w_om) * raw_nws_t,
+        w_fb * mos_om_c + (1.0 - w_fb) * raw_nws_t,
+    )
 
     dt_loc = pd.to_datetime(df_future["valid_time_utc"], utc=True).dt.tz_convert("America/Los_Angeles")
     blocks = (dt_loc.dt.hour // 4).values
-    ewma_map = ewma_bias_by_block or {}
-    ewma_arr = np.array([float(ewma_map.get(int(b), 0.0)) for b in blocks], dtype=float)
+    if use_ewma and ewma_bias_by_block:
+        ewma_arr = np.array([float(ewma_bias_by_block.get(int(b), 0.0)) for b in blocks], dtype=float)
+    else:
+        ewma_arr = np.zeros(len(df_future), dtype=float)
 
     final_c = blended_c + ewma_arr
     res = preds_om.copy()
