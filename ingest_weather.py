@@ -186,10 +186,15 @@ def extract_archive_rain_mm(rec: Dict[str, Any]) -> float:
     return 0.0
 
 
-def extract_record_wind(rec: Dict[str, Any]) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+def extract_record_wind(
+    rec: Dict[str, Any],
+    dst: Optional[int] = None,
+) -> Tuple[Optional[float], Optional[float], Optional[float]]:
     """
     Extracts (wind_speed_ms, wind_gust_ms, wind_dir_deg) from any WeatherLink v2
     current or archive record across all data_structure_type schemas.
+    Scales legacy Davis WeatherLinkIP 16-point compass codes (0..15) in
+    wind_dir_of_prevail / wind_dir_of_hi to degrees (0.0..337.5).
     """
     w_spd_mph = first_non_negative(
         rec.get("wind_speed_avg_last_10_min"),
@@ -209,25 +214,39 @@ def extract_record_wind(rec: Dict[str, Any]) -> Tuple[Optional[float], Optional[
         rec.get("wind_gust"),
         w_spd_mph,
     )
-    w_dir = first_non_negative(
+    deg_dir = first_non_negative(
         rec.get("wind_dir_scalar_avg_last_10_min"),
         rec.get("wind_dir_scalar_avg_last_2_min"),
         rec.get("wind_dir_scalar_avg_last_1_min"),
-        rec.get("wind_dir_of_prevail"),
         rec.get("wind_dir_scalar_avg"),
         rec.get("wind_dir_last"),
         rec.get("wind_dir"),
         rec.get("wind_dir_at_hi_speed_last_10_min"),
         rec.get("wind_dir_at_hi_speed_last_2_min"),
-        rec.get("wind_dir_of_hi"),
         rec.get("wind_speed_hi_dir"),
     )
+
+    dir_deg: Optional[float] = None
+    if deg_dir is not None and 0.0 <= deg_dir <= 360.0:
+        dir_deg = round(float(deg_dir) % 360.0, 1)
+    else:
+        legacy_dir = first_non_negative(
+            rec.get("wind_dir_of_prevail"),
+            rec.get("wind_dir_of_hi"),
+        )
+        if legacy_dir is not None:
+            is_legacy_vp2 = dst in (None, 0, 1, 2)
+            if is_legacy_vp2 and legacy_dir <= 15.0 and float(legacy_dir).is_integer():
+                dir_deg = round(float(legacy_dir) * 22.5, 1)
+            elif is_legacy_vp2 and legacy_dir == 255.0:
+                dir_deg = None  # Davis legacy calm/invalid byte sentinel
+            elif 0.0 <= legacy_dir <= 360.0:
+                dir_deg = round(float(legacy_dir) % 360.0, 1)
 
     spd_ms = mph_to_ms(w_spd_mph) if w_spd_mph is not None else None
     gst_ms = mph_to_ms(w_gst_mph) if w_gst_mph is not None else None
     if spd_ms is not None and gst_ms is not None:
         gst_ms = max(gst_ms, spd_ms)
-    dir_deg = float(w_dir) if w_dir is not None else None
     return spd_ms, gst_ms, dir_deg
 
 
@@ -416,7 +435,7 @@ class WeatherLinkV2Client:
                     parsed["rh_pct"] = float(hum)
 
             # 3. Wind Speed, Gust & Direction (preserves True North 0.0 deg vs None)
-            spd_ms, gst_ms, dir_deg = extract_record_wind(latest)
+            spd_ms, gst_ms, dir_deg = extract_record_wind(latest, dst=dst)
             if spd_ms is not None and spd_ms > parsed["wind_speed_ms"]:
                 parsed["wind_speed_ms"] = spd_ms
             if gst_ms is not None and gst_ms > parsed["wind_gust_ms"]:

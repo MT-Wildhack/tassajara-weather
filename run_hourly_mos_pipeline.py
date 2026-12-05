@@ -95,6 +95,11 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
         recent_hist_df = fetch_weatherlink_history(wl_client, station_id, days_back=2.0)
         if not recent_hist_df.empty:
             store_observations_to_sqlite(recent_hist_df, db_path, source="WL_HISTORIC")
+        else:
+            logger.warning(
+                "48-hour WeatherLink /v2/historic catch-up returned 0 rows; "
+                "completed hours remain WL_LIVE (check WeatherLink Pro upload status)."
+            )
     except Exception as exc:
         logger.warning(f"48-hour historic catch-up skipped ({exc}); proceeding with live snapshot.")
 
@@ -103,6 +108,7 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
     diag = compute_microclimate_diagnostics(tass_obs, ref_obs)
 
     obs_hour_iso = snap_to_hour_iso(tass_obs.get("valid_time_utc"))
+    now_utc_hour_iso = snap_to_hour_iso(None)
 
     with sqlite3.connect(db_path, timeout=30) as conn:
         _ensure_ingest_state_table(conn)
@@ -143,6 +149,7 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
         hist_hr_wspd = float(existing_hr[6] or 0.0) if existing_hr else 0.0
         hist_hr_wgst = float(existing_hr[7] or 0.0) if existing_hr else 0.0
         hist_hr_wdir = existing_hr[8] if existing_hr else None
+        existing_source = str(existing_hr[9]) if (existing_hr and existing_hr[9]) else ""
 
         cur_temp = clean_num(tass_obs.get("temp_c"), hist_temp)
         cur_dew = clean_num(tass_obs.get("dewpoint_c"), hist_dew)
@@ -159,6 +166,7 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
         raw_console_year_mm = clean_num(tass_obs.get("precip_year_mm"), None)
         prev_day_mid_iso, prev_console_day_mm = _get_state_num(conn, "last_console_rain_day_mm")
         _, prev_console_year_mm = _get_state_num(conn, "last_console_rain_year_mm")
+        prev_obs_hour_iso, _ = _get_state_num(conn, "last_obs_hour_iso")
 
         prior_today_row = conn.execute(
             """
@@ -186,10 +194,37 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
             and console_day_mm >= prev_console_day_mm
             and (delta_year_mm is None or delta_year_mm < (console_day_mm - 0.01))
         )
+        prior_hr_backcredit_mm = 0.0
         if console_not_reset_at_midnight:
             console_this_hr_mm = round(max(0.0, console_day_mm - prev_console_day_mm), 3)
         else:
             console_this_hr_mm = round(max(0.0, console_day_mm - db_prior_today_mm), 3)
+            # Recover 23:06-23:59 local tips lost when console rain_day_mm resets at local midnight
+            if (
+                obs_hour_iso == today_mid_iso
+                and prev_day_mid_iso is not None
+                and prev_day_mid_iso != today_mid_iso
+                and delta_year_mm is not None
+                and delta_year_mm > (console_day_mm + 0.01)
+                and prev_obs_hour_iso is not None
+            ):
+                gap_h = (
+                    pd.to_datetime(obs_hour_iso, utc=True)
+                    - pd.to_datetime(prev_obs_hour_iso, utc=True)
+                ).total_seconds() / 3600.0
+                if 0.5 <= gap_h <= 2.0:
+                    prior_hr_backcredit_mm = round(delta_year_mm - console_day_mm, 3)
+
+        if prior_hr_backcredit_mm > 0.0 and prev_obs_hour_iso is not None:
+            conn.execute(
+                """
+                UPDATE local_observations
+                SET precip_1hr_mm = ROUND(COALESCE(precip_1hr_mm, 0.0) + ?, 3)
+                WHERE valid_time_utc = ?
+                  AND COALESCE(source, 'WL_LIVE') != 'WL_HISTORIC'
+                """,
+                (prior_hr_backcredit_mm, prev_obs_hour_iso),
+            )
 
         cur_hr_rain = round(max(hist_hr_rain, console_this_hr_mm), 3)
 
@@ -203,7 +238,15 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
         raw_wdir = clean_num(tass_obs.get("wind_dir_deg"), None)
         cur_wdir = raw_wdir if raw_wdir is not None else hist_hr_wdir
 
-        if cur_temp is not None:
+        # Never let a stale WL_LIVE packet overwrite a completed WL_HISTORIC archive hour
+        skip_completed_historic = (
+            existing_source == "WL_HISTORIC" and obs_hour_iso < now_utc_hour_iso
+        )
+        if skip_completed_historic:
+            logger.info(
+                f"Preserving completed WL_HISTORIC hour {obs_hour_iso} (skipping stale WL_LIVE overwrite)."
+            )
+        elif cur_temp is not None:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO local_observations (
@@ -482,7 +525,7 @@ def run_alert_evaluation(db_path: str = DB_PATH) -> None:
                 logger.info(f"Executed alert_engine.{fn_name}() successfully.")
                 return
     except Exception as exc:
-        logger.debug(f"Alert engine hook skipped: {exc}")
+        logger.warning(f"Alert engine evaluation failed: {exc}")
 
 
 def main():

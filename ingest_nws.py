@@ -739,15 +739,24 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
 def prune_old_forecasts(db_path: str = "tassajara_weather.db", keep_days: int = 14) -> None:
     """
     Prunes superseded multi-batch operational forecasts older than `keep_days`,
-    retaining 1 canonical verification row (closest to 6h lead) per historical valid_time_utc.
+    retaining 1 canonical causal verification row (closest to 6h lead, preferring
+    Open-Meteo-backed rows) per historical valid_time_utc in nws_forecasts and per
+    (valid_time_utc, model_version) in mos_corrected_forecasts.
     """
     cutoff_iso = (
         datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         - timedelta(days=int(keep_days))
     ).isoformat()
     with sqlite3.connect(db_path, timeout=30) as conn:
+        nws_cols = {c[1] for c in conn.execute("PRAGMA table_info(nws_forecasts)").fetchall()}
+        source_rank_sql = (
+            "CASE WHEN om_temp_c IS NOT NULL THEN 0 "
+            "WHEN short_forecast = 'Archived NWP Grid' THEN 1 ELSE 2 END ASC,"
+            if "om_temp_c" in nws_cols
+            else "CASE WHEN short_forecast = 'Archived NWP Grid' THEN 0 ELSE 1 END ASC,"
+        )
         conn.execute(
-            """
+            f"""
             DELETE FROM nws_forecasts
             WHERE valid_time_utc < ?
               AND rowid NOT IN (
@@ -756,8 +765,8 @@ def prune_old_forecasts(db_path: str = "tassajara_weather.db", keep_days: int = 
                              ROW_NUMBER() OVER (
                                  PARTITION BY valid_time_utc
                                  ORDER BY
-                                     CASE WHEN short_forecast != 'Archived NWP Grid' THEN 0 ELSE 1 END ASC,
                                      CASE WHEN lead_time_hours >= 1 AND issue_time_utc < valid_time_utc THEN 0 ELSE 1 END ASC,
+                                     {source_rank_sql}
                                      ABS(lead_time_hours - 6) ASC,
                                      issue_time_utc DESC
                              ) AS rn
@@ -776,8 +785,11 @@ def prune_old_forecasts(db_path: str = "tassajara_weather.db", keep_days: int = 
                   SELECT rowid FROM (
                       SELECT rowid,
                              ROW_NUMBER() OVER (
-                                 PARTITION BY valid_time_utc
-                                 ORDER BY issue_time_utc DESC
+                                 PARTITION BY valid_time_utc, model_version
+                                 ORDER BY
+                                     CASE WHEN issue_time_utc < valid_time_utc THEN 0 ELSE 1 END ASC,
+                                     ABS((julianday(valid_time_utc) - julianday(issue_time_utc)) * 24.0 - 6.0) ASC,
+                                     issue_time_utc DESC
                              ) AS rn
                       FROM mos_corrected_forecasts
                       WHERE valid_time_utc < ?
