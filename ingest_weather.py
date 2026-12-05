@@ -53,7 +53,7 @@ SYNOPTIC_API_TOKEN = _get_secret("SYNOPTIC_TOKEN")
 DEFAULT_TASSAJARA_STATION_ID = 36966
 
 # Station Elevations (meters MSL)
-ELEV_TASSAJARA_M = 485.0     # Stone Office (1,590 ft)
+ELEV_TASSAJARA_M = 466.0     # Stone Office (1,529 ft)
 ELEV_CHEWS_RIDGE_M = 1536.0  # CHWC1 Chews Ridge (5,040 ft)
 ELEV_HASTINGS_M = 546.0      # CAHC1 Hastings Natural History Reservation (1,792 ft)
 ELEV_ARROYO_SECO_M = 268.0   # ASRC1 Arroyo Seco RAWS (879 ft)
@@ -68,7 +68,7 @@ REFERENCE_STATIONS: Dict[str, Dict[str, Any]] = {
         "lon": -121.5650,
         "elev_m": ELEV_CHEWS_RIDGE_M,
         "role": "Interior Crest (NNW)",
-        "default_temp_offset_c": -6.83,
+        "default_temp_offset_c": -6.96,
     },
     "CAHC1": {
         "name": "Hastings RAWS",
@@ -76,7 +76,7 @@ REFERENCE_STATIONS: Dict[str, Dict[str, Any]] = {
         "lon": -121.5514,
         "elev_m": ELEV_HASTINGS_M,
         "role": "Foothill Valley (N)",
-        "default_temp_offset_c": -0.60,
+        "default_temp_offset_c": -0.52,
     },
     "ASRC1": {
         "name": "Arroyo Seco RAWS",
@@ -84,7 +84,7 @@ REFERENCE_STATIONS: Dict[str, Dict[str, Any]] = {
         "lon": -121.4799,
         "elev_m": ELEV_ARROYO_SECO_M,
         "role": "Gorge Outlet (6.3km E)",
-        "default_temp_offset_c": 1.41,
+        "default_temp_offset_c": 1.29,
     },
     "PPSC1": {
         "name": "Big Sur RAWS",
@@ -92,7 +92,7 @@ REFERENCE_STATIONS: Dict[str, Dict[str, Any]] = {
         "lon": -121.7802,
         "elev_m": ELEV_BIG_SUR_M,
         "role": "Coastal Slope (W)",
-        "default_temp_offset_c": 2.45,
+        "default_temp_offset_c": 2.33,
     },
     "VTCC1": {
         "name": "Ventana Cone",
@@ -100,7 +100,7 @@ REFERENCE_STATIONS: Dict[str, Dict[str, Any]] = {
         "lon": -121.7150,
         "elev_m": ELEV_VENTANA_CONE_M,
         "role": "Ventana Crest (WNW)",
-        "default_temp_offset_c": -6.29,
+        "default_temp_offset_c": -6.42,
     },
 }
 
@@ -1067,11 +1067,11 @@ def compute_microclimate_diagnostics(
         )
 
     if t_tass is not None and hastings.get("temp_c") is not None:
-        t_hastings_adj = hastings["temp_c"] + 0.60
+        t_hastings_adj = hastings["temp_c"] + 0.52
         diagnostics["canyon_confinement_diff_c"] = round(t_tass - t_hastings_adj, 2)
 
     if t_tass is not None and arroyo.get("temp_c") is not None:
-        t_arroyo_adj = arroyo["temp_c"] - 1.41
+        t_arroyo_adj = arroyo["temp_c"] - 1.29
         diagnostics["gorge_drainage_diff_c"] = round(t_tass - t_arroyo_adj, 2)
 
     if bigsur.get("temp_c") is not None and arroyo.get("temp_c") is not None:

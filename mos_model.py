@@ -183,23 +183,23 @@ def engineer_mos_features(df: pd.DataFrame) -> pd.DataFrame:
 
     raw_chews_t = _num_series(df, "issue_chews_temp_c", np.nan)
     raw_ventana_t = _num_series(df, "issue_ventana_temp_c", np.nan)
-    issue_chews_t = raw_chews_t.fillna(raw_ventana_t - 0.54).fillna(issue_tass_t - 6.83)
+    issue_chews_t = raw_chews_t.fillna(raw_ventana_t - 0.54).fillna(issue_tass_t - 6.96)
     issue_ventana_t = raw_ventana_t.fillna(issue_chews_t + 0.54)
 
     raw_hast_t = _num_series(df, "issue_hastings_temp_c", np.nan)
     raw_arroyo_t = _num_series(df, "issue_arroyo_temp_c", np.nan)
-    issue_hast_t = raw_hast_t.fillna(raw_arroyo_t - 2.01).fillna(issue_tass_t - 0.60)
-    issue_arroyo_t = raw_arroyo_t.fillna(issue_hast_t + 2.01).fillna(issue_tass_t + 1.41)
-    issue_bigsur_t = _num_series(df, "issue_bigsur_temp_c", np.nan).fillna(issue_tass_t + 2.45)
+    issue_hast_t = raw_hast_t.fillna(raw_arroyo_t - 2.01).fillna(issue_tass_t - 0.52)
+    issue_arroyo_t = raw_arroyo_t.fillna(issue_hast_t + 2.01).fillna(issue_tass_t + 1.29)
+    issue_bigsur_t = _num_series(df, "issue_bigsur_temp_c", np.nan).fillna(issue_tass_t + 2.33)
 
-    raw_lapse_chews = (-1.0 * (issue_chews_t - issue_tass_t) / 1.051).fillna(6.5)
-    raw_lapse_ventana = (-1.0 * (issue_ventana_t - issue_tass_t) / 0.968).fillna(6.5)
+    raw_lapse_chews = (-1.0 * (issue_chews_t - issue_tass_t) / 1.070).fillna(6.5)
+    raw_lapse_ventana = (-1.0 * (issue_ventana_t - issue_tass_t) / 0.987).fillna(6.5)
     lapse_chews = 6.5 + (raw_lapse_chews - 6.5) * np.exp(-lead_hrs / 12.0)
     lapse_ventana = 6.5 + (raw_lapse_ventana - 6.5) * np.exp(-lead_hrs / 12.0)
     out["issue_lapse_chews_c_km"] = lapse_chews
 
-    confine_hast_c = issue_tass_t - (issue_hast_t + 0.60)
-    confine_arroyo_c = issue_tass_t - (issue_arroyo_t - 1.41)
+    confine_hast_c = issue_tass_t - (issue_hast_t + 0.52)
+    confine_arroyo_c = issue_tass_t - (issue_arroyo_t - 1.29)
     out["decayed_canyon_confinement_c"] = (
         0.55 * confine_arroyo_c + 0.45 * confine_hast_c
     ) * np.exp(-lead_hrs / 8.0)
@@ -267,7 +267,7 @@ def build_well_conditioned_ols_matrix(X_df: pd.DataFrame, max_r2: float = 0.85) 
 
 def analytical_hydro_hurdle_fallback(X: pd.DataFrame) -> pd.DataFrame:
     """
-    Physical Orographic-Virga Hurdle baseline for lee-side Tassajara Canyon (485 m MSL).
+    Physical Orographic-Virga Hurdle baseline for lee-side Tassajara Canyon (466 m MSL).
     Uses smooth logistic virga attenuation (no cliff at RH=70%) and realistic lee-side
     orographic scaling (0.82 lee shadow baseline up to 1.18 max during SSW IVT spillover).
     """

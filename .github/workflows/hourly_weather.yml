@@ -101,15 +101,18 @@ jobs:
 
             python -c "
           import sqlite3
-          with sqlite3.connect('tassajara_weather.db') as conn:
-              conn.execute('PRAGMA wal_checkpoint(TRUNCATE);')
-              conn.execute('PRAGMA journal_mode=DELETE;')
+          conn = sqlite3.connect('tassajara_weather.db', isolation_level=None, timeout=30)
+          try:
+              conn.execute('PRAGMA wal_checkpoint(TRUNCATE);').fetchall()
+              conn.execute('PRAGMA journal_mode=DELETE;').fetchall()
               if '${IS_WEEKLY}' == 'true':
                   conn.execute('VACUUM;')
               obs_cnt = conn.execute('SELECT COUNT(*) FROM local_observations WHERE temp_c IS NOT NULL').fetchone()[0]
               fc_cnt = conn.execute('SELECT COUNT(*) FROM nws_forecasts').fetchone()[0]
               mos_cnt = conn.execute('SELECT COUNT(*) FROM mos_corrected_forecasts').fetchone()[0]
               print(f'SQLite Integrity Verified -> Obs: {obs_cnt} | NWS: {fc_cnt} | MOS: {mos_cnt}')
+          finally:
+              conn.close()
           "
           }
 

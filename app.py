@@ -217,7 +217,7 @@ FEATURE_METADATA = {
     ),
     "decayed_canyon_confinement_c": (
         "Gorge & Foothill Confinement (C)",
-        "Decayed thermal differential between TZMC (485m) and Arroyo Seco (268m) / Hastings (546m) capturing katabatic cold pooling.",
+        "Decayed thermal differential between TZMC (466m) and Arroyo Seco (268m) / Hastings (546m) capturing katabatic cold pooling.",
     ),
     "decayed_coastal_inland_grad_c": (
         "Coastal-to-Interior Gradient PPSC1–ASRC1 (C)",
@@ -603,7 +603,7 @@ def attach_boundary_telemetry_for_mos(
     out["issue_chews_temp_c"] = get_col(
         out,
         "issue_chews_temp_c",
-        chews_t if not math.isnan(chews_t) else ref_anchor_t - 6.83,
+        chews_t if not math.isnan(chews_t) else ref_anchor_t - 6.96,
     )
     out["issue_chews_rh_pct"] = get_col(
         out,
@@ -626,12 +626,12 @@ def attach_boundary_telemetry_for_mos(
     out["issue_hastings_temp_c"] = get_col(
         out,
         "issue_hastings_temp_c",
-        hast_t if not math.isnan(hast_t) else ref_anchor_t - 0.60,
+        hast_t if not math.isnan(hast_t) else ref_anchor_t - 0.52,
     )
     out["issue_arroyo_temp_c"] = get_col(
         out,
         "issue_arroyo_temp_c",
-        arroyo_t if not math.isnan(arroyo_t) else ref_anchor_t + 1.41,
+        arroyo_t if not math.isnan(arroyo_t) else ref_anchor_t + 1.29,
     )
     out["issue_arroyo_rh_pct"] = get_col(
         out,
@@ -642,7 +642,7 @@ def attach_boundary_telemetry_for_mos(
     out["issue_bigsur_temp_c"] = get_col(
         out,
         "issue_bigsur_temp_c",
-        bigsur_t if not math.isnan(bigsur_t) else ref_anchor_t + 2.45,
+        bigsur_t if not math.isnan(bigsur_t) else ref_anchor_t + 2.33,
     )
     out["issue_bigsur_rh_pct"] = get_col(
         out,
@@ -714,6 +714,7 @@ def fallback_physics_mos(df: pd.DataFrame) -> pd.DataFrame:
 def apply_mos_inference_if_needed(
     df: pd.DataFrame,
     force_recompute: bool = False,
+    use_ewma: bool = True,
 ) -> pd.DataFrame:
     """
     Ensures every row in `df` has MOS corrected_temp_c, p10, p90, mos_pop_pct,
@@ -766,13 +767,13 @@ def apply_mos_inference_if_needed(
     sub["nws_qpf_1hr_mm"] = get_col(sub, "nws_qpf_1hr_mm", 0.0)
     sub["nws_sky_cover_pct"] = get_col(sub, "nws_sky_cover_pct", 20.0)
     sub["pressure_trend_3hr_hpa"] = get_col(sub, "pressure_trend_3hr_hpa", 0.0)
-    sub["issue_chews_temp_c"] = get_col(sub, "issue_chews_temp_c", sub["nws_temp_c"] - 6.83)
+    sub["issue_chews_temp_c"] = get_col(sub, "issue_chews_temp_c", sub["nws_temp_c"] - 6.96)
     sub["issue_chews_rh_pct"] = get_col(sub, "issue_chews_rh_pct", sub["nws_rh_pct"])
     sub["issue_chews_precip_mm"] = get_col(sub, "issue_chews_precip_mm", 0.0)
-    sub["issue_hastings_temp_c"] = get_col(sub, "issue_hastings_temp_c", sub["nws_temp_c"] - 0.60)
-    sub["issue_arroyo_temp_c"] = get_col(sub, "issue_arroyo_temp_c", sub["nws_temp_c"] + 1.41)
+    sub["issue_hastings_temp_c"] = get_col(sub, "issue_hastings_temp_c", sub["nws_temp_c"] - 0.52)
+    sub["issue_arroyo_temp_c"] = get_col(sub, "issue_arroyo_temp_c", sub["nws_temp_c"] + 1.29)
     sub["issue_arroyo_rh_pct"] = get_col(sub, "issue_arroyo_rh_pct", sub["nws_rh_pct"])
-    sub["issue_bigsur_temp_c"] = get_col(sub, "issue_bigsur_temp_c", sub["nws_temp_c"] + 2.45)
+    sub["issue_bigsur_temp_c"] = get_col(sub, "issue_bigsur_temp_c", sub["nws_temp_c"] + 2.33)
     sub["issue_bigsur_rh_pct"] = get_col(sub, "issue_bigsur_rh_pct", sub["nws_rh_pct"])
     sub["issue_bigsur_precip_mm"] = get_col(sub, "issue_bigsur_precip_mm", 0.0)
     sub["issue_ventana_temp_c"] = get_col(
@@ -794,13 +795,15 @@ def apply_mos_inference_if_needed(
             use_dual = "om_temp_c" in sub.columns and pd.to_numeric(sub["om_temp_c"], errors="coerce").notna().any()
             if use_dual:
                 ewma_map = {}
-                if Path(DB_PATH).exists():
+                if use_ewma and Path(DB_PATH).exists():
                     try:
                         with _connect_ro(DB_PATH) as _conn_e:
                             ewma_map = compute_diurnal_ewma_bias(_conn_e, datetime.now(timezone.utc).isoformat())
                     except Exception:
                         ewma_map = {}
-                preds = predict_dual_baseline_with_ewma(mos_model, sub, ewma_bias_by_block=ewma_map, om_weight=0.50)
+                preds = predict_dual_baseline_with_ewma(
+                    mos_model, sub, ewma_bias_by_block=ewma_map, om_weight=0.50, use_ewma=use_ewma
+                )
             else:
                 preds = mos_model.predict(sub)
             for c in [
@@ -1003,13 +1006,13 @@ def backfill_missing_hindcast_verification(
                 return float(rec[col])
             return float(default_val)
 
-        chews_t = _get_h_ref("CHWC1", "temp_c", float(issue_tass_t) - 6.83)
+        chews_t = _get_h_ref("CHWC1", "temp_c", float(issue_tass_t) - 6.96)
         chews_rh = _get_h_ref("CHWC1", "rh_pct", nws_rh)
         chews_p = _get_h_ref("CHWC1", "precip_1hr_mm", 0.0)
-        hast_t = _get_h_ref("CAHC1", "temp_c", float(issue_tass_t) - 0.60)
-        arroyo_t = _get_h_ref("ASRC1", "temp_c", float(issue_tass_t) + 1.41)
+        hast_t = _get_h_ref("CAHC1", "temp_c", float(issue_tass_t) - 0.52)
+        arroyo_t = _get_h_ref("ASRC1", "temp_c", float(issue_tass_t) + 1.29)
         arroyo_rh = _get_h_ref("ASRC1", "rh_pct", nws_rh)
-        bigsur_t = _get_h_ref("PPSC1", "temp_c", float(issue_tass_t) + 2.45)
+        bigsur_t = _get_h_ref("PPSC1", "temp_c", float(issue_tass_t) + 2.33)
         bigsur_rh = _get_h_ref("PPSC1", "rh_pct", nws_rh)
         bigsur_p = _get_h_ref("PPSC1", "precip_1hr_mm", 0.0)
         vent_t = _get_h_ref("VTCC1", "temp_c", chews_t + 0.54)
@@ -1068,7 +1071,7 @@ def backfill_missing_hindcast_verification(
         return verify_df
 
     synth_v_df = pd.DataFrame(rows)
-    synth_v_df = apply_mos_inference_if_needed(synth_v_df, force_recompute=True)
+    synth_v_df = apply_mos_inference_if_needed(synth_v_df, force_recompute=True, use_ewma=False)
 
     if verify_df is None or verify_df.empty:
         merged_v = synth_v_df
@@ -1393,16 +1396,16 @@ def load_all_dashboard_data():
                         COALESCE(f.nws_sky_cover_pct, 20.0) AS nws_sky_cover_pct,
                         f.short_forecast,
                         {om_select_sql}
-                        COALESCE(r_chews.temp_c, r_vent.temp_c - 0.54, COALESCE(o_issue.temp_c, f.nws_temp_c) - 6.83) AS issue_chews_temp_c,
+                        COALESCE(r_chews.temp_c, r_vent.temp_c - 0.54, COALESCE(o_issue.temp_c, f.nws_temp_c) - 6.96) AS issue_chews_temp_c,
                         COALESCE(r_chews.rh_pct, f.nws_rh_pct) AS issue_chews_rh_pct,
                         COALESCE(r_chews.precip_1hr_mm, 0.0) AS issue_chews_precip_mm,
-                        COALESCE(r_hast.temp_c, r_arroyo.temp_c - 2.01, COALESCE(o_issue.temp_c, f.nws_temp_c) - 0.60) AS issue_hastings_temp_c,
-                        COALESCE(r_arroyo.temp_c, r_hast.temp_c + 2.01, COALESCE(o_issue.temp_c, f.nws_temp_c) + 1.41) AS issue_arroyo_temp_c,
+                        COALESCE(r_hast.temp_c, r_arroyo.temp_c - 2.01, COALESCE(o_issue.temp_c, f.nws_temp_c) - 0.52) AS issue_hastings_temp_c,
+                        COALESCE(r_arroyo.temp_c, r_hast.temp_c + 2.01, COALESCE(o_issue.temp_c, f.nws_temp_c) + 1.29) AS issue_arroyo_temp_c,
                         COALESCE(r_arroyo.rh_pct, r_hast.rh_pct, f.nws_rh_pct) AS issue_arroyo_rh_pct,
-                        COALESCE(r_bigsur.temp_c, COALESCE(o_issue.temp_c, f.nws_temp_c) + 2.45) AS issue_bigsur_temp_c,
+                        COALESCE(r_bigsur.temp_c, COALESCE(o_issue.temp_c, f.nws_temp_c) + 2.33) AS issue_bigsur_temp_c,
                         COALESCE(r_bigsur.rh_pct, f.nws_rh_pct) AS issue_bigsur_rh_pct,
                         COALESCE(r_bigsur.precip_1hr_mm, 0.0) AS issue_bigsur_precip_mm,
-                        COALESCE(r_vent.temp_c, r_chews.temp_c + 0.54, COALESCE(o_issue.temp_c, f.nws_temp_c) - 6.29) AS issue_ventana_temp_c,
+                        COALESCE(r_vent.temp_c, r_chews.temp_c + 0.54, COALESCE(o_issue.temp_c, f.nws_temp_c) - 6.42) AS issue_ventana_temp_c,
                         COALESCE(r_vent.precip_1hr_mm, r_chews.precip_1hr_mm, 0.0) AS issue_ventana_precip_mm,
                         COALESCE(o_issue.temp_c, f.nws_temp_c) AS issue_tass_temp_c,
                         COALESCE(
@@ -1498,7 +1501,7 @@ def load_all_dashboard_data():
                         verify_df.drop_duplicates(subset=["valid_time_utc"], keep="last")
                         .reset_index(drop=True)
                     )
-                    verify_df = apply_mos_inference_if_needed(verify_df)
+                    verify_df = apply_mos_inference_if_needed(verify_df, use_ewma=False)
             except Exception:
                 verify_df = pd.DataFrame()
 
@@ -2236,7 +2239,7 @@ def render_hydro_risk_section(
         st.markdown(
             f'<div class="tzmc-card" style="padding: 10px 12px; font-size: 0.79rem;">'
             f'<b>Catchment Geometry:</b> 72 km² upper watershed (Pine Ridge, Black Cone, Chews Ridge → '
-            f'Tassajara Creek at 485 m MSL).<br>'
+            f'Tassajara Creek at 466 m MSL).<br>'
             f'<b>Stream Gauge Telemetry:</b> {s["gauge_sensor_health"]}'
             f'</div>',
             unsafe_allow_html=True,
@@ -2653,7 +2656,7 @@ def render_layman_forecast_view(
             f'padding: 20px 24px; height: 100%;">'
             f'<div style="font-size: 0.82rem; text-transform: uppercase; '
             f'letter-spacing: 0.06em; color: #0284c7; font-weight: 700;">'
-            f'Right Now at Tassajara Stone Office (1,590 ft)</div>'
+            f'Right Now at Tassajara Stone Office (1,529 ft)</div>'
             f'<div style="display: flex; align-items: center; gap: 18px; margin: 10px 0;">'
             f'<span style="font-size: 3.6rem; line-height: 1;">{cur_icon}</span>'
             f'<div>'
@@ -3210,7 +3213,7 @@ with st.sidebar:
     st.markdown("### TZMC MOS Architecture")
     st.caption(
         "Model Output Statistics (MOS) ensemble & 5-station Santa Lucia boundary-layer "
-        "diagnostics for Station 36966 (Stone Office Davis Vantage Pro2, 485 m MSL)."
+        "diagnostics for Station 36966 (Stone Office Davis Vantage Pro2, 466 m MSL)."
     )
     st.metric(
         "Model Artifact",
@@ -3296,7 +3299,7 @@ ref_banner_str = (
 st.markdown(
     f'<div class="met-subbanner">'
     f'<b>PRIMARY ISS:</b> Stone Office Davis Vantage Pro2 '
-    f'(ID 36966 | 36.2337°N, 121.5501°W | 485 m / 1,590 ft MSL) &nbsp;&bull;&nbsp; '
+    f'(ID 36966 | 36.2337°N, 121.5501°W | 466 m / 1,529 ft MSL) &nbsp;&bull;&nbsp; '
     f'<b>SANTA LUCIA REFS ({len(online_refs)}/5 LIVE):</b> {ref_banner_str}<br>'
     f'<b>LAST OBSERVATION:</b> {last_obs_str} &nbsp;&bull;&nbsp; '
     f'<b>NWS/MOS INIT:</b> {fc_issue_str} &nbsp;&bull;&nbsp; '
@@ -3501,7 +3504,7 @@ else:
             delta_color="off",
             help=(
                 "Ambient dry-bulb air temperature recorded by the radiation-shielded thermistor "
-                "on the Stone Office Davis Vantage Pro2 ISS (Station 36966, 485 m / 1,590 ft MSL)."
+                "on the Stone Office Davis Vantage Pro2 ISS (Station 36966, 466 m / 1,529 ft MSL)."
             ),
         )
         r1c2.metric(
@@ -3546,14 +3549,14 @@ else:
             lapse_str,
             stability_state,
             delta_color="off",
-            help="Environmental temperature lapse rate between Santa Lucia crests and Tassajara (485 m).",
+            help="Environmental temperature lapse rate between Santa Lucia crests and Tassajara (466 m).",
         )
         r2c4.metric(
             "Gorge Drainage & Coastal Gradient",
             confinement_str,
             ref_sub_str,
             delta_color="off",
-            help="Thermal differential between Tassajara gorge (485 m), ASRC1 (268 m), CAHC1 (546 m), and PPSC1 (108 m).",
+            help="Thermal differential between Tassajara gorge (466 m), ASRC1 (268 m), CAHC1 (546 m), and PPSC1 (108 m).",
         )
 
         with st.expander(
@@ -3883,7 +3886,7 @@ else:
             specs=[[{"secondary_y": False}], [{"secondary_y": True}], [{"secondary_y": True}]],
             subplot_titles=(
                 "Temperature & Dewpoint Profile (°F): Stone Office Actuals vs. MOS Quantile Fan (P10–P90) vs. Raw NWS",
-                "Boundary-Layer Kinematics & Moisture: Observed Canyon Gust (485m) vs. Forecast Ridge-Grid Gust (880m) & RH (%)",
+                "Boundary-Layer Kinematics & Moisture: Observed Canyon Gust (466m) vs. Forecast Ridge-Grid Gust (880m) & RH (%)",
                 "Canyon Hydrological Outlook: MOS Calibrated QPF (in/hr), P90 Extreme Rate, Observed Rain & PoP (%)",
             ),
         )
@@ -3987,7 +3990,7 @@ else:
                 col=1,
             )
 
-        # Explicitly separate observed 485m canyon-floor gusts from 880m ridge-grid forecast gusts
+        # Explicitly separate observed 466m canyon-floor gusts from 880m ridge-grid forecast gusts
         obs_gust_mph = get_col(combined_df, "actual_wind_gust_ms", np.nan) * 2.23694
         fc_gust_ms = (
             get_col(combined_df, "corrected_wind_gust_ms", np.nan)
@@ -4013,7 +4016,7 @@ else:
                 y=obs_gust_mph.round(1),
                 mode="lines",
                 line=dict(color="#059669", width=2.0),
-                name="Observed Canyon Gust (485m, mph)",
+                name="Observed Canyon Gust (466m, mph)",
                 hovertemplate="<b>Observed Canyon Gust</b>: %{y:.1f} mph<extra></extra>",
             ),
             row=2,

@@ -4,7 +4,7 @@ hydro_risk_engine.py (v2.0 — Calibrated Santa Lucia Hourly-Decay API, Mass-Con
 Two-Pathway Routing, Non-Compounding P90 Envelope & Coincident 6h/24h/72h Gating)
 
 Physical Context:
-  - Tassajara Creek Canyon Floor: 485 m (1,590 ft) MSL at Stone Office (Station 36966).
+  - Tassajara Creek Canyon Floor: 466 m (1,529 ft) MSL at Stone Office (Station 36966).
   - Contributing Headwater Massifs: Pine Ridge (~1,450 m), Black Cone (~1,480 m),
     Ventana Cone (VTCC1, 1,453 m), and Chews Ridge (CHWC1, 1,536 m).
   - Effective Upper Watershed Area above TZMC: ~72.0 km^2 of steep, rocky
