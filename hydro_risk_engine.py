@@ -492,8 +492,7 @@ def evaluate_flood_and_road_tier(
 
     # 2. Forward forecast hours (coincident per-hour state)
     if proj_fc_df is not None and not proj_fc_df.empty:
-        for idx, row in proj_fc_df.head(72).iterrows():
-            hr_pos = int(idx) + 1
+        for hr_pos, (_, row) in enumerate(proj_fc_df.head(72).iterrows(), start=1):
             allow_red = hr_pos <= 6
             allow_orange = hr_pos <= 24
             h_code, h_reasons = evaluate_single_hour_tier(
@@ -1208,9 +1207,7 @@ def evaluate_and_store_hydro_risk(db_path: str = "tassajara_weather.db") -> Dict
                 "sensor_health": gauge_row[6],
             }
 
-        now_hour_iso = (
-            datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
-        )
+        anchor_hour_iso = anchor_dt.floor("h").isoformat()
         future_fc_df = pd.read_sql_query(
             """
             SELECT
@@ -1226,17 +1223,30 @@ def evaluate_and_store_hydro_risk(db_path: str = "tassajara_weather.db") -> Dict
             LEFT JOIN nws_forecasts f
                 ON m.issue_time_utc = f.issue_time_utc
                AND m.valid_time_utc = f.valid_time_utc
-            WHERE m.issue_time_utc = (
-                SELECT issue_time_utc
-                FROM mos_corrected_forecasts
-                ORDER BY issue_time_utc DESC
-                LIMIT 1
+            WHERE m.issue_time_utc = COALESCE(
+                (
+                    SELECT issue_time_utc
+                    FROM mos_corrected_forecasts
+                    WHERE model_version != 'MOS_GBM_v3_OOF'
+                    GROUP BY issue_time_utc
+                    HAVING COUNT(*) >= 24
+                    ORDER BY issue_time_utc DESC
+                    LIMIT 1
+                ),
+                (
+                    SELECT issue_time_utc
+                    FROM mos_corrected_forecasts
+                    WHERE model_version != 'MOS_GBM_v3_OOF'
+                    ORDER BY issue_time_utc DESC
+                    LIMIT 1
+                )
             )
+              AND m.model_version != 'MOS_GBM_v3_OOF'
               AND m.valid_time_utc >= ?
-            ORDER BY m.valid_time_utc ASC
+            ORDER BY m.valid_time_utc ASC, m.model_version DESC
             """,
             conn,
-            params=(now_hour_iso,),
+            params=(anchor_hour_iso,),
         )
 
         result = compute_dashboard_hydro_state(
@@ -1316,9 +1326,10 @@ def evaluate_and_store_hydro_risk(db_path: str = "tassajara_weather.db") -> Dict
                         """,
                         older_rows,
                     )
+                # Refresh observed hydrology on trailing hours without erasing logged forecast/alert fields
                 conn.executemany(
                     """
-                    INSERT OR REPLACE INTO hydrological_risk_state (
+                    INSERT INTO hydrological_risk_state (
                         valid_time_utc, api_mm, api_in, decay_k, runoff_coeff_c,
                         effective_precip_1hr_mm, precip_24hr_mm, precip_72hr_mm,
                         upstream_spillover_mm, current_runoff_mm_hr,
@@ -1330,6 +1341,20 @@ def evaluate_and_store_hydro_risk(db_path: str = "tassajara_weather.db") -> Dict
                         alert_tier, alert_code, road_status, creek_status,
                         recommended_action, trigger_summary
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(valid_time_utc) DO UPDATE SET
+                        api_mm = excluded.api_mm,
+                        api_in = excluded.api_in,
+                        decay_k = excluded.decay_k,
+                        runoff_coeff_c = excluded.runoff_coeff_c,
+                        effective_precip_1hr_mm = excluded.effective_precip_1hr_mm,
+                        precip_24hr_mm = excluded.precip_24hr_mm,
+                        precip_72hr_mm = excluded.precip_72hr_mm,
+                        upstream_spillover_mm = excluded.upstream_spillover_mm,
+                        current_runoff_mm_hr = excluded.current_runoff_mm_hr,
+                        peak_runoff_6hr_mm_hr = MAX(COALESCE(hydrological_risk_state.peak_runoff_6hr_mm_hr, 0.0), excluded.current_runoff_mm_hr),
+                        peak_runoff_24hr_mm_hr = MAX(COALESCE(hydrological_risk_state.peak_runoff_24hr_mm_hr, 0.0), excluded.current_runoff_mm_hr),
+                        discharge_index_cfs = excluded.discharge_index_cfs,
+                        peak_discharge_24hr_cfs = MAX(COALESCE(hydrological_risk_state.peak_discharge_24hr_cfs, 0.0), excluded.discharge_index_cfs)
                     """,
                     trailing_rows,
                 )
