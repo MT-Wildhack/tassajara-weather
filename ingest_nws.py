@@ -326,6 +326,71 @@ def fetch_open_meteo_nwp_map(past_days: int = 1, forecast_days: int = 8) -> Dict
     return supp
 
 
+CHEWS_LAT, CHEWS_LON = 36.3067, -121.5681
+ENS_TASS_MODELS = ("ncep_nbm_conus", "gfs_seamless", "gem_seamless", "ecmwf_ifs025", "icon_seamless")
+ENS_CHEWS_MODELS = ("ncep_nbm_conus", "gfs_seamless", "gem_seamless", "icon_seamless")
+ENS_CHEWS_HIRES = ("ncep_nbm_conus", "gfs_seamless", "gem_seamless")
+
+
+def fetch_open_meteo_ensemble_qpf_map(forecast_days: int = 8) -> Dict[str, dict]:
+    """Batched 5-model Stone Office + 4-model Chews Ridge QPF ensemble (graceful fallback)."""
+    def _pull(lat: float, lon: float, models: Tuple[str, ...]) -> Dict[str, Dict[str, float]]:
+        data = _get_json_with_retries(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat, "longitude": lon, "hourly": "precipitation",
+                "models": ",".join(models), "precipitation_unit": "mm",
+                "forecast_days": int(forecast_days), "timezone": "UTC",
+            },
+            timeout=18, retries=2,
+        )
+        if not isinstance(data, dict):
+            return {}
+        h = data.get("hourly") or {}
+        times = h.get("time") or []
+        out: Dict[str, Dict[str, float]] = {}
+        for i, t_str in enumerate(times):
+            try:
+                iso = datetime.fromisoformat(str(t_str)).replace(
+                    tzinfo=timezone.utc, minute=0, second=0, microsecond=0
+                ).isoformat()
+            except Exception:
+                continue
+            vals = {}
+            for m in models:
+                arr = h.get(f"precipitation_{m}")
+                if isinstance(arr, list) and i < len(arr) and arr[i] is not None:
+                    vals[m] = max(0.0, float(arr[i]))
+            if vals:
+                out[iso] = vals
+        return out
+
+    try:
+        tass = _pull(TASS_LAT, TASS_LON, ENS_TASS_MODELS)
+        chews = _pull(CHEWS_LAT, CHEWS_LON, ENS_CHEWS_MODELS)
+    except Exception as exc:
+        logger.warning(f"Multi-model QPF ensemble fetch failed (skipping ens_qpf_*): {exc}")
+        return {}
+
+    ens: Dict[str, dict] = {}
+    for iso in sorted(set(tass) | set(chews)):
+        tv = list(tass.get(iso, {}).values())
+        cd = chews.get(iso, {})
+        cv = list(cd.values())
+        ch_hi = [cd[m] for m in ENS_CHEWS_HIRES if m in cd]
+        all_v = tv + cv
+        if not all_v:
+            continue
+        p90 = float(np.percentile(all_v, 90))
+        ens[iso] = {
+            "ens_qpf_mean_mm": round(float(np.mean(tv)), 3) if tv else None,
+            "ens_qpf_p90_mm": 0.0 if p90 < 0.254 else round(p90, 3),
+            "chews_qpf_mean_mm": round(float(np.mean(ch_hi)), 3) if ch_hi else None,
+            "ens_qpf_spread_mm": round(float(max(all_v) - min(all_v)), 3),
+        }
+    return ens
+
+
 def fetch_open_meteo_qpf_supplement() -> Dict[str, Tuple[float, float, float]]:
     """Backward-compatible helper returning {valid_iso: (qpf_mm, sky_pct, gust_ms)}."""
     om_map = fetch_open_meteo_nwp_map(past_days=0, forecast_days=8)
@@ -678,6 +743,10 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
     df_future = df_fc[
         pd.to_datetime(df_fc["valid_time_utc"], utc=True) >= pd.Timestamp(now_hr_utc)
     ].copy()
+    ens_map = fetch_open_meteo_ensemble_qpf_map(forecast_days=8)
+    _vk = pd.to_datetime(df_future["valid_time_utc"], utc=True).dt.floor("h").map(lambda t: t.isoformat())
+    for _c in ('ens_qpf_mean_mm', 'ens_qpf_p90_mm', 'chews_qpf_mean_mm', 'ens_qpf_spread_mm'):
+        df_future[_c] = _vk.map(lambda k, c=_c: ens_map.get(k, {}).get(c))
     rows_to_insert = [
         (
             str(r["issue_time_utc"]),
@@ -700,6 +769,10 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
             float(r["om_wind_gust_ms"]) if pd.notna(r.get("om_wind_gust_ms")) else None,
             float(r["om_wind_dir_deg"]) if pd.notna(r.get("om_wind_dir_deg")) else None,
             float(r["om_sky_cover_pct"]) if pd.notna(r.get("om_sky_cover_pct")) else None,
+            float(r["ens_qpf_mean_mm"]) if pd.notna(r.get("ens_qpf_mean_mm")) else None,
+            float(r["ens_qpf_p90_mm"]) if pd.notna(r.get("ens_qpf_p90_mm")) else None,
+            float(r["chews_qpf_mean_mm"]) if pd.notna(r.get("chews_qpf_mean_mm")) else None,
+            float(r["ens_qpf_spread_mm"]) if pd.notna(r.get("ens_qpf_spread_mm")) else None,
         )
         for _, r in df_future.iterrows()
     ]
@@ -709,6 +782,7 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
         for om_col in (
             "om_temp_c", "om_dewpoint_c", "om_rh_pct",
             "om_wind_speed_ms", "om_wind_gust_ms", "om_wind_dir_deg", "om_sky_cover_pct",
+            "ens_qpf_mean_mm", "ens_qpf_p90_mm", "chews_qpf_mean_mm", "ens_qpf_spread_mm",
         ):
             if om_col not in existing_cols:
                 conn.execute(f"ALTER TABLE nws_forecasts ADD COLUMN {om_col} REAL;")
@@ -720,8 +794,9 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
                 nws_wind_speed_ms, nws_wind_gust_ms, nws_wind_dir_deg,
                 nws_pop_pct, nws_qpf_1hr_mm, nws_sky_cover_pct, short_forecast,
                 om_temp_c, om_dewpoint_c, om_rh_pct,
-                om_wind_speed_ms, om_wind_gust_ms, om_wind_dir_deg, om_sky_cover_pct
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                om_wind_speed_ms, om_wind_gust_ms, om_wind_dir_deg, om_sky_cover_pct,
+                ens_qpf_mean_mm, ens_qpf_p90_mm, chews_qpf_mean_mm, ens_qpf_spread_mm
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows_to_insert,
         )

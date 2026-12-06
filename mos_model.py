@@ -1003,4 +1003,8 @@ def predict_dual_baseline_with_ewma(
     res["corrected_temp_p10_c"] = np.round(final_c - half_low, 2)
     res["corrected_temp_p90_c"] = np.round(final_c + half_high, 2)
     res["ewma_bias_applied_c"] = np.round(ewma_arr, 3)
+    if "ens_qpf_p90_mm" in df_future.columns and "mos_qpf_p90_mm" in res.columns:
+        ep = pd.to_numeric(df_future["ens_qpf_p90_mm"], errors="coerce").values
+        bp = pd.to_numeric(res["mos_qpf_p90_mm"], errors="coerce").fillna(0.0).values
+        res["mos_qpf_p90_mm"] = np.round(np.where(np.isfinite(ep) & (ep >= 0.0), np.maximum(bp, ep), bp), 3)
     return res

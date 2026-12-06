@@ -201,6 +201,10 @@ def ensure_schema_and_view(db_path: str = DB_PATH) -> None:
             "om_wind_gust_ms",
             "om_wind_dir_deg",
             "om_sky_cover_pct",
+            "ens_qpf_mean_mm",
+            "ens_qpf_p90_mm",
+            "chews_qpf_mean_mm",
+            "ens_qpf_spread_mm",
         ):
             if om_col not in nws_cols:
                 conn.execute(f"ALTER TABLE nws_forecasts ADD COLUMN {om_col} REAL;")
