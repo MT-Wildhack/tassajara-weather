@@ -1251,6 +1251,12 @@ def load_all_dashboard_data():
                      "NULL AS om_wind_speed_ms, NULL AS om_wind_gust_ms, NULL AS om_wind_dir_deg, NULL AS om_sky_cover_pct,"
             )
             om_init_expr = "COALESCE(fi.om_temp_c, fi.nws_temp_c)" if has_om_cols else "fi.nws_temp_c"
+            has_ens_cols = "chews_qpf_mean_mm" in nws_cols and "ens_qpf_spread_mm" in nws_cols
+            ens_select_sql = (
+                "f.ens_qpf_mean_mm, f.ens_qpf_p90_mm, f.chews_qpf_mean_mm, f.ens_qpf_spread_mm,"
+                if has_ens_cols
+                else "NULL AS ens_qpf_mean_mm, NULL AS ens_qpf_p90_mm, NULL AS chews_qpf_mean_mm, NULL AS ens_qpf_spread_mm,"
+            )
             mos_cols = {
                 r[1]
                 for r in conn.execute("PRAGMA table_info(mos_corrected_forecasts)").fetchall()
@@ -1325,6 +1331,7 @@ def load_all_dashboard_data():
                             f.nws_sky_cover_pct,
                             f.short_forecast,
                             {om_select_sql}
+                            {ens_select_sql}
                             m.model_version,
                             m.pred_temp_error_c,
                             m.corrected_temp_c,
@@ -2527,6 +2534,12 @@ def render_hydro_risk_section(
                 "Alert Tier": p_tbl["projected_tier"],
                 "MOS QPF (in/hr)": (p_tbl["mos_qpf_mm"] / MM_PER_INCH).round(3),
                 "MOS P90 Rate (in/hr)": (p_tbl["mos_qpf_p90_mm"] / MM_PER_INCH).round(3),
+                "Chews Ridge QPF (in/hr)": (
+                    pd.to_numeric(p_tbl["chews_qpf_mean_mm"], errors="coerce") / MM_PER_INCH
+                ).round(3) if "chews_qpf_mean_mm" in p_tbl.columns else np.nan,
+                "Model Spread (in/hr)": (
+                    pd.to_numeric(p_tbl["ens_qpf_spread_mm"], errors="coerce") / MM_PER_INCH
+                ).round(3) if "ens_qpf_spread_mm" in p_tbl.columns else np.nan,
                 "Projected API (in)": p_tbl["projected_api_in"].round(2),
                 "P90 Storm API (in)": p_tbl["projected_api_p90_in"].round(2),
                 "Runoff Coeff C (%)": (p_tbl["projected_runoff_coeff"] * 100.0).round(1),
@@ -2614,9 +2627,19 @@ def render_layman_forecast_view(
             )
         )
 
+    # Ignore single 0.01" dawn dew/frost-melt bucket clicks under clear, dry forecasts (display only)
+    _is_dew_frost_tip = (
+        0.0 < rain_1hr_now_in <= 0.011
+        and cur_fc_qpf_in < 0.005
+        and cur_pop < 25.0
+        and cur_sky < 45.0
+    )
+    eff_rain_now_in = 0.0 if _is_dew_frost_tip else rain_1hr_now_in
+    eff_qpf_display_in = max(eff_rain_now_in, cur_fc_qpf_in)
+
     cur_icon, cur_cond = get_weather_icon_and_label(
         cur_pop,
-        max(rain_1hr_now_in, cur_fc_qpf_in),
+        eff_qpf_display_in,
         cur_sky,
         temp_f,
         is_daytime=is_day,
@@ -2626,14 +2649,15 @@ def render_layman_forecast_view(
     if solar_el <= 0.0:
         sun_badge = "🌙 Nighttime in the Canyon — Cool air gently drains down Tassajara Creek"
     elif (
-        max(rain_1hr_now_in, cur_fc_qpf_in) >= 0.01
+        eff_qpf_display_in >= 0.02
         or cur_pop >= 55.0
-        or any(w in cur_cond for w in ("Rain", "Showers", "Snow", "Wintry"))
+        or (eff_qpf_display_in >= 0.01 and cur_sky >= 60.0)
+        or any(w in cur_cond for w in ("Rain Likely", "Snow", "Wintry"))
     ):
         sun_badge = (
             "🌧️ Active Storm Overcast — Dense rain clouds blocking direct sunlight in the canyon"
         )
-    elif cur_sky >= 75.0 or rh_pct >= 88.0 or "Cloudy" in cur_cond:
+    elif cur_sky >= 75.0 or (rh_pct >= 92.0 and cur_sky >= 40.0) or "Cloudy" in cur_cond:
         sun_badge = (
             "☁️ Overcast Canyon Sky — Diffused daylight under thick cloud cover"
         )
@@ -3125,7 +3149,7 @@ def render_layman_forecast_view(
             rain_Badge = (
                 f"💧 {r_d['Rain_Chance_Pct']}% ({r_d['Rain_Total_In']:.2f}\")"
                 if r_d["Rain_Chance_Pct"] >= 15 or r_d["Rain_Total_In"] > 0
-                else "💧 0% (Dry)"
+                else f"💧 {r_d['Rain_Chance_Pct']}% (Dry)"
             )
             with day_cols[idx_d]:
                 st.markdown(
@@ -3197,6 +3221,13 @@ hydro_bundle = compute_dashboard_hydro_state(
     ref_dict=ref_dict,
     ref_hist_df=ref_hist_df,
 )
+if isinstance(hydro_bundle, dict) and not future_fc_df.empty:
+    _pfc = hydro_bundle.get("proj_fc_df")
+    if isinstance(_pfc, pd.DataFrame) and not _pfc.empty and "valid_time_utc" in _pfc.columns:
+        for _ec in ("chews_qpf_mean_mm", "ens_qpf_spread_mm"):
+            if _ec in future_fc_df.columns and _ec not in _pfc.columns:
+                _mp = future_fc_df.drop_duplicates("valid_time_utc").set_index("valid_time_utc")[_ec]
+                _pfc[_ec] = _pfc["valid_time_utc"].map(_mp)
 
 solar_state, solar_el, solar_az, horizon_elev = compute_canyon_solar_state(now_utc)
 
