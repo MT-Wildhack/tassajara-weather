@@ -9,6 +9,7 @@
 An operational, publication-grade meteorological **Model Output Statistics (MOS)** forecast suite and **Early Flood & Road Washout Warning System** custom-engineered for the **Tassajara Zen Mountain Center (TZMC)** in the Santa Lucia Mountains of Monterey County, California.
 
 * **Live Cloud Dashboard:** [https://tassajara-weather.streamlit.app](https://tassajara-weather.streamlit.app)
+* **Dataset Quality & Known Anomalies Log (for Researchers):** [`DATA_QUALITY.md`](DATA_QUALITY.md)
 
 This README serves as both the scientific reference and the complete **Maintainer Handover Manual**, covering cloud automation (`cron-job.org` + GitHub Actions), migrating ownership to an SFZC-owned GitHub organization, dual-baseline NWP/MOS architecture, multi-model QPF surge protection, database operations, model retraining, and dedicated local Mini PC / Raspberry Pi deployment integrated with the Stone Office **Davis Vantage Pro2 Cabled Console** and its attached **WeatherLinkIP (`6555`) Ethernet Data Logger** for uninterrupted storm-mode operation if internet connectivity drops.
 
@@ -19,7 +20,7 @@ This README serves as both the scientific reference and the complete **Maintaine
 1. [Geographic & Physical Context](#1-geographic--physical-context)
 2. [System Architecture & Repository Map](#2-system-architecture--repository-map)
 3. [Santa Lucia 5-Station Boundary Array & Fallback Cascade](#3-santa-lucia-5-station-boundary-array--fallback-cascade)
-4. [Data Integrity, Provenance & Rainfall Accounting](#4-data-integrity-provenance--rainfall-accounting)
+4. [Data Integrity, Provenance & Rainfall Accounting](#4-data-integrity-provenance--rainfall-accounting) *(see also [`DATA_QUALITY.md`](DATA_QUALITY.md))*
 5. [MOS Machine Learning Architecture](#5-mos-machine-learning-architecture)
 6. [Early Flood & Road Washout Warning System](#6-early-flood--road-washout-warning-system)
 7. [Database Schema & Production Views](#7-database-schema--production-views)
@@ -135,6 +136,7 @@ The suite runs on an automated hourly cycle (`:05` past each hour, triggered rel
 | `backfill_and_train.py` | Historical WeatherLink Pro backfill, causal `vw_mos_training_dataset` view management, model training, OOF-safe (`INSERT OR IGNORE`) verification writes, weekly SQLite `VACUUM`, and serialization to `models/tassajara_mos_v1.joblib`. |
 | `migrate_archive_202612.py` | One-time Dec 2026 archive homogenization utility (barometric elevation correction `1,962 ft → 1,529 ft` and wind-cup scaling). |
 | `app.py` | Dual-mode Streamlit dashboard (`Everyday Forecast` & `Scientific MOS Suite`), read-only SQLite URI access, `@st.cache_resource` model caching, interactive Plotly visualizations, and exact-pair verification scorecard. |
+| `DATA_QUALITY.md` | Standalone scientific data-quality errata log documenting hardware calibration epochs, verified hourly data gaps (including the Nov 26–29, 2026 logger stall), reference station caveats, and SQLite filtering rules. |
 | `requirements.txt` | Python 3.11 / 3.14 wheel-backed dependency bounds ensuring fast cloud builds and `joblib` binary compatibility between GitHub Actions and Streamlit Community Cloud. |
 | `models/tassajara_mos_v1.joblib` | Serialized production `MOS_GBM_v4_DUAL` ensemble artifact (33 predictors). |
 | `tassajara_weather.db` | Production SQLite database storing observations, dual-baseline & ensemble forecasts, MOS predictions, hydro states, and monotonic `ingest_state` counters. |
@@ -172,6 +174,8 @@ To guarantee $5/5$ live telemetry without requiring a paid Synoptic subscription
 ---
 
 ## 4. Data Integrity, Provenance & Rainfall Accounting
+
+> **For Researchers & Data Users:** See **[`DATA_QUALITY.md`](DATA_QUALITY.md)** for the complete chronological log of hardware calibration epochs, verified hourly data gaps (including the Nov 26–29, 2026 logger stall), reference station caveats, and recommended SQLite filtering rules.
 
 Production storm auditing and first-principles code audits established the following data-integrity invariants across the pipeline:
 
@@ -634,7 +638,7 @@ A planned read-only analytical layer inside the hydrological panel (`hydro_risk_
 * **Contributor Implementation Guide:**
   1. **Dedicated WYTD Query (`app.py` → `load_all_dashboard_data`):** Compute WYTD directly via SQLite from `Oct 1 00:00 America/Los_Angeles` (UTC ISO) rather than summing the truncated 30-day `obs_df` slice. Return `wytd_obs_in`, a daily cumulative DataFrame, and an observation completeness ratio (`observed_hours / expected_hours_since_oct1`) to flag telemetry gaps.
   2. **Pure Hillslope Helper (`hydro_risk_engine.py` → `compute_hillslope_cannon_state`):** Parameterize `SLIDE_SEASON_PRIMING_IN = 10.0`, `STONE_OFFICE_MAP_IN`, `CANNON_1988_FRAC_MAP` (`{6, 12, 24}` fractions of $\text{MAP}$), `OAKLEY_6H_MM = 30.0`, and leaky-barrel drainage constant `AWI_KD_HR`. Splice the last 23 observed hours ahead of `future_fc_df` so early leads form complete rolling windows. Compute onset wetness strictly *before* the burst ($\text{WYTD}_{\text{onset}} = \text{WYTD}_{\text{obs}} + R_{\text{prior\_fc}}$) so a storm never double-counts itself, and apply the existing `0.35×` storm-scale excess damping (`q_exp + 0.35 * max(0, q_p90 - q_exp)`) for P90 ratios (never sum raw hourly P90 over 24h).
-  3. **Dual-View UI & Preserved Invariants (`app.py`):** Do **not** alter `ORANGE_RUNOFF_MM_HR = 6.50`, `RED_RUNOFF_MM_HR = 12.00`, the 24h `ORANGE` cap, or pure Stone Office `precip_24hr_mm` / `precip_72hr_mm`. Render a compact `X.XX / 10.0 in` priming bar (annotated with `AWI` drainage state) + 1-line road-cut outlook below the runoff KPIs in `render_layman_forecast_view()`, and a 3-KPI strip + WYTD curve + Cannon/Oakley phase plot inside `render_hydro_risk_section(is_scientific=True)`. |
+  3. **Dual-View UI & Preserved Invariants (`app.py`):** Do **not** alter `ORANGE_RUNOFF_MM_HR = 6.50`, `RED_RUNOFF_MM_HR = 12.00`, the 24h `ORANGE` cap, or pure Stone Office `precip_24hr_mm` / `precip_72hr_mm`. Render a compact `X.XX / 10.0 in` priming bar (annotated with `AWI` drainage state) + 1-line road-cut outlook below the runoff KPIs in `render_layman_forecast_view()`, and a 3-KPI strip + WYTD curve + Cannon/Oakley phase plot inside `render_hydro_risk_section(is_scientific=True)`.
 
 ---
 
