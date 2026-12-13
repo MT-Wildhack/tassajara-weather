@@ -1763,11 +1763,11 @@ def load_all_dashboard_data():
 
 @st.cache_data(ttl=300)
 def compute_model_diagnostics_and_importances(_verify_df: pd.DataFrame, model_mtime: float = 0.0):
-    verify_df = _verify_df
     """
     Loads precomputed standardized Newey-West HAC OLS & permutation importances from
     models/tassajara_mos_v1.joblib (or computes them cleanly on verify_df if absent).
     """
+    verify_df = _verify_df
     diag_out = {
         "model_loaded": False,
         "precip_ml_trained": False,
