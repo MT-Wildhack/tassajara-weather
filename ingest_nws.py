@@ -246,7 +246,7 @@ def fetch_open_meteo_nwp_map(past_days: int = 1, forecast_days: int = 8) -> Dict
         "hourly": (
             "temperature_2m,relative_humidity_2m,dew_point_2m,"
             "precipitation_probability,precipitation,cloud_cover,"
-            "wind_speed_10m,wind_gusts_10m,wind_direction_10m"
+            "wind_speed_10m,wind_gusts_10m,wind_direction_10m,freezing_level_height"
         ),
         "temperature_unit": "celsius",
         "wind_speed_unit": "ms",
@@ -320,6 +320,7 @@ def fetch_open_meteo_nwp_map(past_days: int = 1, forecast_days: int = 8) -> Dict
                 "wspd_ms": round(max(0.0, _v("wind_speed_10m", 1.5)), 2),
                 "wgst_ms": round(max(0.0, _v("wind_gusts_10m", 2.0)), 2),
                 "wdir_deg": round(_v("wind_direction_10m", 295.0) % 360.0, 1),
+                "freezing_level_m": round(_v("freezing_level_height", np.nan), 1),
             }
         except Exception:
             continue
@@ -720,6 +721,7 @@ def fetch_nws_gridpoints_dataframe(
             "om_wind_gust_ms": _om_opt("wgst_ms", 2),
             "om_wind_dir_deg": _om_opt("wdir_deg", 1),
             "om_sky_cover_pct": _om_opt("sky_pct", 1),
+            "om_freezing_level_m": _om_opt("freezing_level_m", 1),
         })
 
     return pd.DataFrame(rows)
@@ -773,6 +775,7 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
             float(r["ens_qpf_p90_mm"]) if pd.notna(r.get("ens_qpf_p90_mm")) else None,
             float(r["chews_qpf_mean_mm"]) if pd.notna(r.get("chews_qpf_mean_mm")) else None,
             float(r["ens_qpf_spread_mm"]) if pd.notna(r.get("ens_qpf_spread_mm")) else None,
+            float(r["om_freezing_level_m"]) if pd.notna(r.get("om_freezing_level_m")) else None,
         )
         for _, r in df_future.iterrows()
     ]
@@ -782,7 +785,7 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
         for om_col in (
             "om_temp_c", "om_dewpoint_c", "om_rh_pct",
             "om_wind_speed_ms", "om_wind_gust_ms", "om_wind_dir_deg", "om_sky_cover_pct",
-            "ens_qpf_mean_mm", "ens_qpf_p90_mm", "chews_qpf_mean_mm", "ens_qpf_spread_mm",
+            "ens_qpf_mean_mm", "ens_qpf_p90_mm", "chews_qpf_mean_mm", "ens_qpf_spread_mm", "om_freezing_level_m",
         ):
             if om_col not in existing_cols:
                 conn.execute(f"ALTER TABLE nws_forecasts ADD COLUMN {om_col} REAL;")
@@ -795,8 +798,8 @@ def fetch_and_store_nws_hourly(db_path: str = "tassajara_weather.db") -> int:
                 nws_pop_pct, nws_qpf_1hr_mm, nws_sky_cover_pct, short_forecast,
                 om_temp_c, om_dewpoint_c, om_rh_pct,
                 om_wind_speed_ms, om_wind_gust_ms, om_wind_dir_deg, om_sky_cover_pct,
-                ens_qpf_mean_mm, ens_qpf_p90_mm, chews_qpf_mean_mm, ens_qpf_spread_mm
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ens_qpf_mean_mm, ens_qpf_p90_mm, chews_qpf_mean_mm, ens_qpf_spread_mm, om_freezing_level_m
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows_to_insert,
         )

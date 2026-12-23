@@ -50,6 +50,12 @@ from hydro_risk_engine import (
     get_severity_matrix_rows,
     compute_dashboard_hydro_state,
 )
+from dashboard_creek_ops import (
+    load_creek_and_ops_context,
+    render_everyday_creek_section,
+    render_emergency_ops_view,
+    render_scientific_gauge_calibration,
+)
 
 st.set_page_config(
     page_title="TZMC Atmospheric & Hydrological MOS Monitor",
@@ -1252,10 +1258,11 @@ def load_all_dashboard_data():
             )
             om_init_expr = "COALESCE(fi.om_temp_c, fi.nws_temp_c)" if has_om_cols else "fi.nws_temp_c"
             has_ens_cols = "chews_qpf_mean_mm" in nws_cols and "ens_qpf_spread_mm" in nws_cols
+            fzl_sql = "f.om_freezing_level_m," if "om_freezing_level_m" in nws_cols else "NULL AS om_freezing_level_m,"
             ens_select_sql = (
-                "f.ens_qpf_mean_mm, f.ens_qpf_p90_mm, f.chews_qpf_mean_mm, f.ens_qpf_spread_mm,"
+                f"f.ens_qpf_mean_mm, f.ens_qpf_p90_mm, f.chews_qpf_mean_mm, f.ens_qpf_spread_mm, {fzl_sql}"
                 if has_ens_cols
-                else "NULL AS ens_qpf_mean_mm, NULL AS ens_qpf_p90_mm, NULL AS chews_qpf_mean_mm, NULL AS ens_qpf_spread_mm,"
+                else f"NULL AS ens_qpf_mean_mm, NULL AS ens_qpf_p90_mm, NULL AS chews_qpf_mean_mm, NULL AS ens_qpf_spread_mm, {fzl_sql}"
             )
             mos_cols = {
                 r[1]
@@ -1758,7 +1765,8 @@ def load_all_dashboard_data():
         now_hour_utc=now_hour_utc,
     )
 
-    return ref_dict, ref_hist_df, obs_df, future_fc_df, verify_df, archive_stats
+    creek_bundle = load_creek_and_ops_context(DB_PATH, now_hour_utc)
+    return ref_dict, ref_hist_df, obs_df, future_fc_df, verify_df, archive_stats, creek_bundle
 
 
 @st.cache_data(ttl=300)
@@ -2088,6 +2096,11 @@ def render_flood_and_road_warning_banner(hydro_summary: dict, is_scientific: boo
         f'</div>'
     )
 
+    banner_pill = (
+        f'Soil Wetness API: {api_in:.2f}" &nbsp;|&nbsp; Runoff C: {c_pct:.0f}% &nbsp;|&nbsp; 24h Peak Q: {peak_discharge_24_cfs:.0f} CFS'
+        if is_scientific
+        else f'Past 24h Rain: {rain_24_in:.2f}" &nbsp;|&nbsp; Next 24h Fcst: {fc_qpf_24_in:.2f}" &nbsp;|&nbsp; Next 72h: {fc_qpf_72_in:.2f}"'
+    )
     st.markdown(
         f'<div style="background: {bg_rgba}; border: 1.5px solid {border_rgba}; '
         f'border-left: 6px solid {color_hex}; border-radius: 8px; '
@@ -2097,10 +2110,7 @@ def render_flood_and_road_warning_banner(hydro_summary: dict, is_scientific: boo
         f'{icon} CREEK FLOOD &amp; TASSAJARA ROAD WARNING SYSTEM — '
         f'<span style="color: {tier_text_color};">TIER {tier_num} ({code}): {label}</span>'
         f'</div>'
-        f'<div class="tzmc-pill">'
-        f'Soil Wetness API: {api_in:.2f}" &nbsp;|&nbsp; Runoff C: {c_pct:.0f}% &nbsp;|&nbsp; '
-        f'24h Peak Q: {peak_discharge_24_cfs:.0f} CFS'
-        f'</div>'
+        f'<div class="tzmc-pill">{banner_pill}</div>'
         f'</div>'
         f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); '
         f'gap: 10px; margin-top: 10px; font-size: 0.86rem; color: var(--text-color);">'
@@ -2493,9 +2503,10 @@ def render_hydro_risk_section(
             col=1,
             secondary_y=False,
         )
+        _max_ro_in = max(0.05, float(s.get("peak_runoff_24hr_in_hr") or 0.0) * 1.25)
         fig_hydro.update_yaxes(
             title_text="Runoff Rate (in/hr)",
-            rangemode="tozero",
+            range=[0, round(_max_ro_in, 2)],
             nticks=5,
             showgrid=False,
             row=2,
@@ -2559,6 +2570,7 @@ def render_layman_forecast_view(
     last_obs_str: str,
     now_hour_utc: datetime,
     hydro_bundle: dict = None,
+    creek_bundle: dict = None,
 ):
     """Renders the intuitive, jargon-free Everyday Weather Forecast Page for TZMC."""
     future_fc_df = filter_future_horizon(future_fc_df, now_hour_utc)
@@ -3056,9 +3068,8 @@ def render_layman_forecast_view(
         )
         st.plotly_chart(fig_layman, width="stretch")
 
-    if isinstance(hydro_bundle, dict) and "summary" in hydro_bundle:
-        st.markdown("---")
-        render_hydro_risk_section(hydro_bundle, now_hour_utc=now_hour_utc, is_scientific=False)
+    st.markdown("---")
+    render_everyday_creek_section(creek_bundle=creek_bundle, hydro_bundle=hydro_bundle, obs_df=obs_df, now_hour_utc=now_hour_utc)
 
     st.markdown("---")
 
@@ -3211,16 +3222,18 @@ def render_layman_forecast_view(
 now_utc = datetime.now(timezone.utc)
 now_hour_utc = now_utc.replace(minute=0, second=0, microsecond=0)
 
-ref_dict, ref_hist_df, obs_df, future_fc_df, verify_df, archive_stats = load_all_dashboard_data()
+ref_dict, ref_hist_df, obs_df, future_fc_df, verify_df, archive_stats, creek_bundle = load_all_dashboard_data()
 future_fc_df = filter_future_horizon(future_fc_df, now_hour_utc)
+hydro_bundle = compute_dashboard_hydro_state(
+    obs_df=obs_df, future_fc_df=future_fc_df, ref_dict=ref_dict,
+    ref_hist_df=ref_hist_df, stream_gauge_latest=creek_bundle.get('latest_ok'),
+)
+if str(st.query_params.get('view', '')).lower() in ('ops', 'storm'):
+    st.markdown('<style>[data-testid="stSidebar"],[data-testid="collapsedControl"]{display:none!important;}</style>', unsafe_allow_html=True)
+    render_emergency_ops_view(obs_df, future_fc_df, ref_dict, hydro_bundle, creek_bundle, now_utc)
+    st.stop()
 _model_mtime = MODEL_PATH.stat().st_mtime if MODEL_PATH.exists() else 0.0
 model_diag = compute_model_diagnostics_and_importances(verify_df, model_mtime=_model_mtime)
-hydro_bundle = compute_dashboard_hydro_state(
-    obs_df=obs_df,
-    future_fc_df=future_fc_df,
-    ref_dict=ref_dict,
-    ref_hist_df=ref_hist_df,
-)
 if isinstance(hydro_bundle, dict) and not future_fc_df.empty:
     _pfc = hydro_bundle.get("proj_fc_df")
     if isinstance(_pfc, pd.DataFrame) and not _pfc.empty and "valid_time_utc" in _pfc.columns:
@@ -3350,7 +3363,8 @@ with view_col1:
     view_mode = st.radio(
         "Select Dashboard View Mode",
         options=[
-            "🌤️ Everyday Forecast (Community & Guest View)",
+            "🌤️ Everyday Forecast",
+            "⛈️ Storm Watch",
             "🔬 Scientific & Statistical MOS Suite",
         ],
         index=0,
@@ -3375,15 +3389,12 @@ with view_col2:
 
 if view_mode.startswith("🌤️"):
     render_layman_forecast_view(
-        obs_df=obs_df,
-        future_fc_df=future_fc_df,
-        ref_dict=ref_dict,
-        solar_state=solar_state,
-        solar_el=solar_el,
-        last_obs_str=last_obs_str,
-        now_hour_utc=now_hour_utc,
-        hydro_bundle=hydro_bundle,
+        obs_df=obs_df, future_fc_df=future_fc_df, ref_dict=ref_dict,
+        solar_state=solar_state, solar_el=solar_el, last_obs_str=last_obs_str,
+        now_hour_utc=now_hour_utc, hydro_bundle=hydro_bundle, creek_bundle=creek_bundle,
     )
+elif view_mode.startswith("⛈️"):
+    render_emergency_ops_view(obs_df, future_fc_df, ref_dict, hydro_bundle, creek_bundle, now_utc)
 else:
     render_flood_and_road_warning_banner(hydro_bundle["summary"], is_scientific=True)
 
@@ -3648,6 +3659,7 @@ else:
     # Section 1B: Hydrological Soil Saturation (API), Runoff & Creek Hydrograph
     # ---------------------------------------------------------------------------
     render_hydro_risk_section(hydro_bundle, now_hour_utc=now_hour_utc, is_scientific=True)
+    render_scientific_gauge_calibration(creek_bundle=creek_bundle, hydro_bundle=hydro_bundle, obs_df=obs_df)
 
     st.markdown("---")
 

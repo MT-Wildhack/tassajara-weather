@@ -4,6 +4,7 @@ run_hourly_mos_pipeline.py (v2.0 — Exact Incremental Rain Delta Tracking, Prov
 Continuous 3-Hr MSLP Tendency, Forecast Pruning & Loud Failure Exit Codes)
 """
 
+import os
 import sys
 import sqlite3
 import logging
@@ -103,7 +104,7 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
     except Exception as exc:
         logger.warning(f"48-hour historic catch-up skipped ({exc}); proceeding with live snapshot.")
 
-    tass_obs = wl_client.fetch_current_observations(station_id)
+    tass_obs = wl_client.fetch_current_with_lan_failover(station_id)
     ref_obs = fetch_regional_reference_stations(list(REFERENCE_STATIONS.keys()))
     diag = compute_microclimate_diagnostics(tass_obs, ref_obs)
 
@@ -232,6 +233,9 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
         if raw_console_year_mm is not None:
             _set_state(conn, "last_console_rain_year_mm", obs_hour_iso, raw_console_year_mm, obs_hour_iso)
         _set_state(conn, "last_obs_hour_iso", obs_hour_iso, None, obs_hour_iso)
+        _set_state(conn, "stone_office_telemetry_source", str(tass_obs.get("telemetry_source") or "WL_CLOUD"), None, obs_hour_iso)
+        _set_state(conn, "stone_office_i15_mm", None, clean_num(tass_obs.get("precip_15min_mm"), 0.0), obs_hour_iso)
+        _set_state(conn, "stone_office_i60_mm", None, clean_num(tass_obs.get("precip_60min_mm"), cur_hr_rain), obs_hour_iso)
 
         cur_wspd = max(hist_hr_wspd, clean_num(tass_obs.get("wind_speed_ms"), 0.0) or 0.0)
         cur_wgst = max(hist_hr_wgst, cur_wspd, clean_num(tass_obs.get("wind_gust_ms"), 0.0) or 0.0)
@@ -530,6 +534,11 @@ def run_alert_evaluation(db_path: str = DB_PATH) -> None:
 
 def main():
     skip_alerts = "--skip-alerts" in sys.argv
+    offline_tolerant = os.getenv("TZMC_OFFLINE_TOLERANT") == "1"
+    if os.getenv("TZMC_LOCAL_WAL") == "1":
+        with sqlite3.connect(DB_PATH, timeout=30) as _c:
+            _c.execute("PRAGMA journal_mode=WAL;")
+            _c.execute("PRAGMA synchronous=NORMAL;")
     ensure_schema_and_view(DB_PATH)
     ensure_hydro_schema(DB_PATH)
     critical_failures = []
@@ -540,13 +549,27 @@ def main():
         logger.error(f"Live observation ingest error: {exc}")
         critical_failures.append(f"live_ingest: {exc}")
 
+    fc_mode = "LIVE"
     try:
         n_nws = run_nws_forecast_ingest(DB_PATH)
         if n_nws == 0:
-            critical_failures.append("nws_ingest returned 0 rows")
+            fc_mode = "OFFLINE_CACHE"
+            if not offline_tolerant:
+                critical_failures.append("nws_ingest returned 0 rows")
     except Exception as exc:
+        fc_mode = "OFFLINE_CACHE"
         logger.error(f"NWS forecast ingest error: {exc}")
-        critical_failures.append(f"nws_ingest: {exc}")
+        if not offline_tolerant:
+            critical_failures.append(f"nws_ingest: {exc}")
+    with sqlite3.connect(DB_PATH, timeout=30) as _c:
+        _ensure_ingest_state_table(_c)
+        _set_state(_c, "forecast_fetch_mode", fc_mode, None, datetime.now(timezone.utc).isoformat())
+        _c.commit()
+    try:
+        import ingest_storm_context
+        ingest_storm_context.refresh_external_storm_context(DB_PATH)
+    except Exception as exc:
+        logger.warning(f"External storm context refresh skipped: {exc}")
 
     try:
         generate_operational_mos_forecasts(DB_PATH)

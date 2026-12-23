@@ -92,6 +92,10 @@ jobs:
               IS_WEEKLY="true"
             fi
 
+            if [ -f "data/creek_gauge_sync.json" ] && [ -f "sync_creek_gauge_to_git.py" ]; then
+              python sync_creek_gauge_to_git.py --merge-into-db tassajara_weather.db --input data/creek_gauge_sync.json
+            fi
+
             if [ "${attempt:-1}" -gt 1 ]; then
               python run_hourly_mos_pipeline.py --skip-alerts
             else
@@ -109,7 +113,8 @@ jobs:
               obs_cnt = conn.execute('SELECT COUNT(*) FROM local_observations WHERE temp_c IS NOT NULL').fetchone()[0]
               fc_cnt = conn.execute('SELECT COUNT(*) FROM nws_forecasts').fetchone()[0]
               mos_cnt = conn.execute('SELECT COUNT(*) FROM mos_corrected_forecasts').fetchone()[0]
-              print(f'SQLite Integrity Verified -> Obs: {obs_cnt} | NWS: {fc_cnt} | MOS: {mos_cnt}')
+              g_cnt = conn.execute('SELECT COUNT(*) FROM stream_gauge_observations').fetchone()[0]
+              print(f'SQLite Integrity Verified -> Obs: {obs_cnt} | NWS: {fc_cnt} | MOS: {mos_cnt} | Gauge: {g_cnt}')
           finally:
               conn.close()
           "

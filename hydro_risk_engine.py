@@ -60,7 +60,9 @@ YELLOW_API_MM = 50.80             # 2.00 in multi-day antecedent soil wetness
 YELLOW_RAIN_24H_MM = 25.40        # 1.00 in / 24h persistent rain
 YELLOW_RAIN_72H_MM = 38.10        # 1.50 in / 72h advance storm prep
 YELLOW_QPF_RATE_MM_HR = 3.81      # 0.15 in/hr moderate active/imminent canyon rain
-YELLOW_STAGE_M = 0.75
+# PLACEHOLDER — UNSURVEYED: Enable only after physical staff-gauge calibration
+ENABLE_STAGE_TIER_ESCALATION = False
+YELLOW_STAGE_M = 0.75  # PLACEHOLDER — UNSURVEYED
 
 # Tier 2: ORANGE (Flash Flood Watch / Hazardous Road)
 ORANGE_API_MM = 88.90             # 3.50 in saturated catchment
@@ -381,11 +383,11 @@ def evaluate_single_hour_tier(
             red_reasons.append(
                 f"Critical surface runoff {r1/MM_PER_INCH:.2f} in/hr exceeds bankfull canyon threshold"
             )
-        if stream_stage_m is not None and not pd.isna(stream_stage_m) and float(stream_stage_m) >= RED_STAGE_M:
+        if ENABLE_STAGE_TIER_ESCALATION and stream_stage_m is not None and not pd.isna(stream_stage_m) and float(stream_stage_m) >= RED_STAGE_M:
             red_reasons.append(f"Creek stage {float(stream_stage_m):.2f} m exceeds bankfull warning level")
         if discharge_cfs is not None and not pd.isna(discharge_cfs) and float(discharge_cfs) >= 500.0:
             red_reasons.append(f"Routed creek discharge {float(discharge_cfs):.0f} CFS (>= 500 CFS flood stage)")
-        if rate_of_rise_m_hr is not None and not pd.isna(rate_of_rise_m_hr) and float(rate_of_rise_m_hr) >= RED_RISE_RATE_M_HR:
+        if ENABLE_STAGE_TIER_ESCALATION and rate_of_rise_m_hr is not None and not pd.isna(rate_of_rise_m_hr) and float(rate_of_rise_m_hr) >= RED_RISE_RATE_M_HR:
             red_reasons.append(f"Rapid creek surge +{float(rate_of_rise_m_hr):.2f} m/hr")
 
     if allow_orange:
@@ -415,11 +417,11 @@ def evaluate_single_hour_tier(
             )
         if r1 >= ORANGE_RUNOFF_MM_HR:
             orange_reasons.append(f"Elevated effective surface runoff ({r1/MM_PER_INCH:.2f} in/hr)")
-        if stream_stage_m is not None and not pd.isna(stream_stage_m) and float(stream_stage_m) >= ORANGE_STAGE_M:
+        if ENABLE_STAGE_TIER_ESCALATION and stream_stage_m is not None and not pd.isna(stream_stage_m) and float(stream_stage_m) >= ORANGE_STAGE_M:
             orange_reasons.append(f"Creek stage elevated at {float(stream_stage_m):.2f} m")
         if discharge_cfs is not None and not pd.isna(discharge_cfs) and float(discharge_cfs) >= 250.0:
             orange_reasons.append(f"High-velocity creek discharge {float(discharge_cfs):.0f} CFS (>= 250 CFS debris/footbridge risk)")
-        if rate_of_rise_m_hr is not None and not pd.isna(rate_of_rise_m_hr) and float(rate_of_rise_m_hr) >= ORANGE_RISE_RATE_M_HR:
+        if ENABLE_STAGE_TIER_ESCALATION and rate_of_rise_m_hr is not None and not pd.isna(rate_of_rise_m_hr) and float(rate_of_rise_m_hr) >= ORANGE_RISE_RATE_M_HR:
             orange_reasons.append(f"Creek rising at +{float(rate_of_rise_m_hr):.2f} m/hr")
 
     if api_t >= YELLOW_API_MM:
@@ -438,7 +440,7 @@ def evaluate_single_hour_tier(
         yellow_reasons.append(
             f"72h storm total {p72/MM_PER_INCH:.2f} in (>= 1.50 in) softening road grades"
         )
-    if stream_stage_m is not None and not pd.isna(stream_stage_m) and float(stream_stage_m) >= YELLOW_STAGE_M:
+    if ENABLE_STAGE_TIER_ESCALATION and stream_stage_m is not None and not pd.isna(stream_stage_m) and float(stream_stage_m) >= YELLOW_STAGE_M:
         yellow_reasons.append(f"Creek stage at advisory level ({float(stream_stage_m):.2f} m)")
 
     if red_reasons:

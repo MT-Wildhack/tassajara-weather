@@ -1,0 +1,67 @@
+{
+  "gauge_id": "TASS_CREEK_FOOTBRIDGE",
+  "site_name": "Old Bathhouse Footbridge — Tassajara Creek",
+  "calibrated": false,
+  "calibration_note": "PLACEHOLDER — Unsurveyed tape-down values. Survey bridge_datum_m and landmarks before setting ENABLE_STAGE_TIER_ESCALATION = True.",
+  "bridge_datum_m": 4.572,
+  "bridge_datum_ft": 15.0,
+  "radar_min_valid_m": 0.30,
+  "radar_max_valid_m": 10.00,
+  "device_euis": {
+    "radar_eui": "REPLACE_WITH_EM410_RDL_DEVEUI",
+    "temp_eui": "REPLACE_WITH_EM500_PT100_DEVEUI"
+  },
+  "landmarks": [
+    {
+      "id": "dry_baseflow",
+      "label": "Dry-Season Baseflow (Placeholder)",
+      "stage_ft": 0.5,
+      "color": "#64748b",
+      "placeholder_unsurveyed": true
+    },
+    {
+      "id": "cobble_bar",
+      "label": "Lower Cobble Bar Submerged (Placeholder)",
+      "stage_ft": 2.5,
+      "color": "#0284c7",
+      "placeholder_unsurveyed": true
+    },
+    {
+      "id": "bankfull_approach",
+      "label": "Lower Bank / Approach Wet (Placeholder)",
+      "stage_ft": 5.0,
+      "color": "#b45309",
+      "placeholder_unsurveyed": true
+    },
+    {
+      "id": "bridge_low_chord",
+      "label": "Footbridge Low Chord (Placeholder)",
+      "stage_ft": 12.5,
+      "color": "#c2410c",
+      "placeholder_unsurveyed": true
+    },
+    {
+      "id": "bridge_deck",
+      "label": "Footbridge Deck (Placeholder)",
+      "stage_ft": 14.5,
+      "color": "#dc2626",
+      "placeholder_unsurveyed": true
+    }
+  ],
+  "historical_storms": [
+    {
+      "event": "Jan 2023 Atmospheric River",
+      "rain_24h_in": 4.8,
+      "rain_72h_in": 8.9,
+      "stage_ft": null,
+      "note": "Reference rain benchmark; add verified footbridge stage_ft after archive audit."
+    },
+    {
+      "event": "Jan 2021 AR / Post-Dolan Benchmark",
+      "rain_24h_in": 5.2,
+      "rain_72h_in": 7.4,
+      "stage_ft": null,
+      "note": "High-intensity Santa Lucia AR; road slipouts & debris transport."
+    }
+  ]
+}

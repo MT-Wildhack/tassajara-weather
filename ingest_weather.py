@@ -13,6 +13,8 @@ with per-station fault isolation, and performs spatial anomaly & lapse-rate diag
 import os
 import math
 import time
+import socket
+import struct
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional, List, Tuple
@@ -338,6 +340,9 @@ class WeatherLinkV2Client:
             "mslp_hpa": None,
             "pressure_trend_hpa": None,
             "precip_1hr_mm": 0.0,
+            "precip_15min_mm": 0.0,
+            "precip_60min_mm": 0.0,
+            "telemetry_source": "WL_CLOUD",
             "precip_day_mm": 0.0,
             "precip_24hr_mm": 0.0,
             "precip_storm_mm": 0.0,
@@ -467,6 +472,13 @@ class WeatherLinkV2Client:
                     rain_1hr_mm = float(clicks_1h) * 0.254
             if rain_1hr_mm is not None:
                 parsed["precip_1hr_mm"] = max(parsed["precip_1hr_mm"], round(float(rain_1hr_mm), 3))
+                parsed["precip_60min_mm"] = parsed["precip_1hr_mm"]
+            r15 = first_not_none(latest.get("rainfall_last_15_min_mm"), latest.get("rain_15_min_mm"), in_to_mm(first_not_none(latest.get("rainfall_last_15_min_in"), latest.get("rain_15_min_in"))))
+            if r15 is None:
+                c15 = first_not_none(latest.get("rainfall_last_15_min_clicks"), latest.get("rainfall_last_15_min"))
+                r15 = float(c15) * 0.254 if c15 is not None else None
+            if r15 is not None:
+                parsed["precip_15min_mm"] = max(parsed["precip_15min_mm"], round(float(r15), 3))
 
             rain_day_mm = first_not_none(
                 latest.get("rainfall_daily_mm"),
@@ -589,6 +601,84 @@ class WeatherLinkV2Client:
                 parsed["uv_index"] = float(uv)
 
         return parsed
+
+    def fetch_current_with_lan_failover(self, station_id: Optional[int] = None) -> Dict[str, Any]:
+        """Tries WeatherLink v2 Cloud API first; briefly polls local 6555:22222 ONLY on WAN failure."""
+        try:
+            obs = self.fetch_current_observations(station_id)
+            obs["telemetry_source"] = "WL_CLOUD"
+            return obs
+        except Exception as exc:
+            lan_ip = _get_secret("WLIP_LOCAL_IP")
+            lan_port = int(_get_secret("WLIP_LOCAL_PORT") or "22222")
+            if not lan_ip:
+                raise
+            logger.warning(f"WeatherLink Cloud unreachable ({exc}); polling local 6555 at {lan_ip}:{lan_port}")
+            return fetch_local_wlip_loop(lan_ip, lan_port)
+
+
+def _crc16_ccitt(buf: bytes) -> int:
+    crc = 0
+    for b in buf:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+    return crc
+
+
+def fetch_local_wlip_loop(host: str, port: int = 22222, timeout: float = 3.0) -> Dict[str, Any]:
+    """Single-socket (<2s) Davis Vantage Pro2 LOOP 1 read over local LAN; closes socket immediately."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect((host, int(port)))
+        for _ in range(3):
+            sock.sendall(b"\n")
+            if sock.recv(2) == b"\n\r":
+                break
+        sock.sendall(b"LOOP 1\n")
+        ack = sock.recv(1)
+        if ack != b"\x06":
+            raise RuntimeError(f"Unexpected LOOP ACK: {ack!r}")
+        pkt = b""
+        while len(pkt) < 99:
+            chunk = sock.recv(99 - len(pkt))
+            if not chunk:
+                break
+            pkt += chunk
+    finally:
+        sock.close()
+    if len(pkt) != 99 or pkt[:3] != b"LOO" or _crc16_ccitt(pkt) != 0:
+        raise RuntimeError(f"Invalid Davis LOOP packet (len={len(pkt)})")
+    bar_raw = struct.unpack_from("<H", pkt, 7)[0]
+    t_out_raw = struct.unpack_from("<h", pkt, 12)[0]
+    w_spd_mph = pkt[14]
+    w_avg_mph = pkt[15]
+    w_dir = struct.unpack_from("<H", pkt, 16)[0]
+    rh_out = pkt[33]
+    rate_clicks = struct.unpack_from("<H", pkt, 41)[0]
+    day_clicks = struct.unpack_from("<H", pkt, 50)[0]
+    year_clicks = struct.unpack_from("<H", pkt, 54)[0]
+    return {
+        "station_id": "TASS_VP2_LAN6555",
+        "valid_time_utc": datetime.now(timezone.utc).replace(second=0, microsecond=0).isoformat(),
+        "temp_c": f_to_c(t_out_raw / 10.0) if t_out_raw != 32767 else None,
+        "dewpoint_c": None, "wetbulb_c": None,
+        "rh_pct": float(rh_out) if rh_out <= 100 else None,
+        "wind_speed_ms": mph_to_ms(w_avg_mph if w_avg_mph < 255 else w_spd_mph),
+        "wind_gust_ms": mph_to_ms(w_spd_mph if w_spd_mph < 255 else 0.0),
+        "wind_dir_deg": float(w_dir % 360) if w_dir <= 360 else None,
+        "mslp_hpa": inhg_to_hpa(bar_raw / 1000.0) if bar_raw > 0 else None,
+        "pressure_trend_hpa": None,
+        "precip_1hr_mm": round(rate_clicks * 0.254, 3),
+        "precip_15min_mm": round(rate_clicks * 0.254 * 0.25, 3),
+        "precip_60min_mm": round(rate_clicks * 0.254, 3),
+        "precip_day_mm": round(day_clicks * 0.254, 3),
+        "precip_24hr_mm": round(day_clicks * 0.254, 3),
+        "precip_year_mm": round(year_clicks * 0.254, 3),
+        "precip_rate_mm_hr": round(rate_clicks * 0.254, 3),
+        "telemetry_source": "WLIP_LAN_6555",
+    }
 
 
 def _extract_synoptic_obs(
