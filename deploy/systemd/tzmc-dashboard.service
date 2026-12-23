@@ -1,0 +1,15 @@
+[Unit]
+Description=TZMC Local Streamlit Microclimate & Creek Ops Dashboard
+After=network-online.target tzmc-stream-gauge.service
+
+[Service]
+Type=simple
+User=tzmc
+WorkingDirectory=/opt/tassajara-weather/app
+EnvironmentFile=/opt/tassajara-weather/.env
+ExecStart=/opt/tassajara-weather/app/.venv/bin/streamlit run app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

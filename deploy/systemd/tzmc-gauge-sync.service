@@ -1,0 +1,10 @@
+[Unit]
+Description=TZMC Conflict-Free Creek Gauge JSON Sync to GitHub
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=tzmc
+WorkingDirectory=/opt/tassajara-weather/app
+EnvironmentFile=/opt/tassajara-weather/.env
+ExecStart=/usr/bin/flock -n /tmp/tzmc_gauge_sync.lock /opt/tassajara-weather/app/.venv/bin/python3 sync_creek_gauge_to_git.py --export-and-push --db /opt/tassajara-weather/app/tassajara_weather.db --sync-repo /opt/tassajara-weather/sync-repo

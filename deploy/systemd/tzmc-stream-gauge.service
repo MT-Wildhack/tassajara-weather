@@ -1,0 +1,15 @@
+[Unit]
+Description=TZMC Milesight US915 Creek Telemetry HTTP Webhook Listener
+After=network-online.target
+
+[Service]
+Type=simple
+User=tzmc
+WorkingDirectory=/opt/tassajara-weather/app
+EnvironmentFile=/opt/tassajara-weather/.env
+ExecStart=/opt/tassajara-weather/app/.venv/bin/python3 ingest_stream_gauge.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=TZMC Hourly Microclimate, MOS & Hydrological Pipeline
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=tzmc
+WorkingDirectory=/opt/tassajara-weather/app
+EnvironmentFile=/opt/tassajara-weather/.env
+ExecStart=/usr/bin/flock -n /tmp/tzmc_pipeline.lock /opt/tassajara-weather/app/.venv/bin/python3 run_hourly_mos_pipeline.py

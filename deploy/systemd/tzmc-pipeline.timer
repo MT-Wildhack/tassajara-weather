@@ -1,0 +1,9 @@
+[Unit]
+Description=Run TZMC Hourly MOS Pipeline at :05 past every hour
+
+[Timer]
+OnCalendar=*:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

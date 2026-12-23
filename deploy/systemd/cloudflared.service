@@ -1,0 +1,13 @@
+[Unit]
+Description=Cloudflare Tunnel for TZMC Read-Only Weather & Creek Dashboard
+After=network-online.target tzmc-dashboard.service
+
+[Service]
+Type=simple
+User=cloudflared
+ExecStart=/usr/bin/cloudflared --no-autoupdate --config /etc/cloudflared/config.yml tunnel run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
