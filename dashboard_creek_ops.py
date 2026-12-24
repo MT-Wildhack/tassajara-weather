@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Read-only creek telemetry loader, Everyday Creek chart, Storm Watch triage board, and Scientific calibration panel."""
 
+import html
 import json
 import math
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,16 +20,17 @@ LOCAL_TZ = "America/Los_Angeles"
 FT_PER_M = 3.28084
 STORM_P90_DAMPING = 0.35
 LANDMARKS_PATH = Path("data/creek_landmarks.json")
+NWS_MTR_POINT_URL = "https://forecast.weather.gov/MapClick.php?lat=36.2337&lon=-121.5501"
 PLOT_BG_RGBA = "rgba(148, 163, 184, 0.08)"
 GRID_RGBA = "rgba(148, 163, 184, 0.22)"
 
 TONE_STYLES: Dict[str, Tuple[str, str, str]] = {
-    "green":  ("rgba(16, 185, 129, 0.14)", "rgba(16, 185, 129, 0.55)", "#10b981"),
-    "amber":  ("rgba(245, 158, 11, 0.16)", "rgba(245, 158, 11, 0.65)", "#d97706"),
-    "orange": ("rgba(249, 115, 22, 0.18)", "rgba(249, 115, 22, 0.72)", "#ea580c"),
-    "red":    ("rgba(239, 68, 68, 0.20)",  "rgba(239, 68, 68, 0.78)",  "#ef4444"),
-    "purple": ("rgba(168, 85, 247, 0.20)", "rgba(168, 85, 247, 0.78)", "#a855f7"),
-    "blue":   ("rgba(14, 165, 233, 0.14)", "rgba(14, 165, 233, 0.50)", "#0ea5e9"),
+    "green":  ("rgba(16, 185, 129, 0.14)", "rgba(16, 185, 129, 0.50)", "#059669"),
+    "amber":  ("rgba(234, 179, 8, 0.16)", "rgba(234, 179, 8, 0.55)", "#ca9a04"),
+    "orange": ("rgba(249, 115, 22, 0.17)", "rgba(249, 115, 22, 0.68)", "#ea580c"),
+    "red":    ("rgba(239, 68, 68, 0.19)",  "rgba(239, 68, 68, 0.75)",  "#ef4444"),
+    "purple": ("rgba(168, 85, 247, 0.19)", "rgba(168, 85, 247, 0.75)", "#a855f7"),
+    "blue":   ("rgba(14, 165, 233, 0.14)", "rgba(14, 165, 233, 0.50)", "#0284c7"),
     "slate":  ("rgba(148, 163, 184, 0.12)", "rgba(148, 163, 184, 0.40)", "#64748b"),
 }
 
@@ -425,40 +428,49 @@ def _compute_situation_summary(
     wet_window: str,
     wet_start: Optional[str],
 ) -> Dict[str, Any]:
-    """Builds a unified status banner matching Everyday/Scientific tiers, column order, and plain-English phrasing."""
+    """Builds a unified status banner matching Everyday/Scientific tiers, decoupling Now from 24h/72h outlooks."""
     alert = str(hydro_summary.get("alert_code") or "GREEN").upper()
     api_in = float(hydro_summary.get("api_in") or 0.0)
+    rain_24_obs = float(hydro_summary.get("precip_24hr_in") or 0.0)
+    reasons = [str(r) for r in (hydro_summary.get("trigger_reasons") or [])]
+    is_future_only = (
+        alert != "GREEN"
+        and len(reasons) > 0
+        and all(r.startswith(("24h Watch:", "72h Outlook:")) for r in reasons)
+    )
+    active_alert = "GREEN" if is_future_only else alert
+
     stage_ft = float(latest_ok["stream_stage_ft"]) if latest_ok and pd.notna(latest_ok.get("stream_stage_ft")) else None
     low_chord_ft = next((float(lm["stage_ft"]) for lm in landmarks if lm.get("id") == "bridge_low_chord"), 12.5)
     clearance_ft = (low_chord_ft - stage_ft) if stage_ft is not None else None
 
-    # --- Column 1: Tassajara Road (14-mi Unpaved) ---
-    if alert == "RED":
+    # --- Column 1: Tassajara Road (Now) ---
+    if active_alert == "RED":
         road_now = {"tone": "red", "status": "Washout / Slide Risk", "text": "Active high-runoff storm on saturated slopes; expect rockfall, mudslides, or impassable grades."}
-    elif alert == "ORANGE":
+    elif active_alert == "ORANGE" or api_in >= 3.5:
         road_now = {"tone": "orange", "status": "High Caution", "text": "Wet, primed slopes and clay grade with elevated rockfall and slipout potential."}
-    elif alert == "YELLOW" or api_in >= 2.0:
+    elif active_alert == "YELLOW" or api_in >= 2.0 or rain_24_obs >= 0.50 or max_1h_in >= 0.15:
         road_now = {"tone": "amber", "status": "Caution — Wet", "text": "Damp to slick unpaved clay sections; standard 4WD/AWD mountain precautions apply."}
     else:
         road_now = {"tone": "green", "status": "Open / Dry to Damp", "text": "Passable unpaved grade; standard high-clearance / AWD mountain precautions apply."}
 
-    # --- Column 2: Tassajara Creek & Bridges ---
+    # --- Column 2: Tassajara Creek & Bridges (Now) ---
     if dam_info.get("active"):
         creek_now = {
             "tone": "purple", "status": "Debris-Dam Drop",
             "text": "Sudden stage drop during active rain; check upstream for a woody debris jam from high ground.",
         }
-    elif alert == "RED" or max_1h_in >= ffg_1h or (clearance_ft is not None and clearance_ft <= 0):
+    elif active_alert == "RED" or max_1h_in >= ffg_1h or (clearance_ft is not None and clearance_ft <= 0):
         creek_now = {
             "tone": "red", "status": "Critical",
             "text": "Flash-flood or footbridge low-chord conditions; stay clear of creek banks and bridges.",
         }
-    elif alert == "ORANGE" or i15_in >= bl["i15_trig"] or max_1h_in >= bl["i60_trig"] or (clearance_ft is not None and clearance_ft <= 2.5):
+    elif active_alert == "ORANGE" or i15_in >= bl["i15_trig"] or max_1h_in >= bl["i60_trig"] or (clearance_ft is not None and clearance_ft <= 2.5):
         creek_now = {
             "tone": "orange", "status": "High Flow",
             "text": "Intense rain or high water with debris risk; expect rapid rise over the next 1–6 hours.",
         }
-    elif alert == "YELLOW" or max_1h_in >= 0.25 or (stage_ft is not None and stage_ft >= 5.0):
+    elif active_alert == "YELLOW" or max_1h_in >= 0.15 or (stage_ft is not None and stage_ft >= 5.0):
         creek_now = {
             "tone": "amber", "status": "Elevated",
             "text": "Active rain wetting the watershed; monitor creek levels as upper-ridge runoff arrives.",
@@ -511,15 +523,25 @@ def _compute_situation_summary(
 
     outlook_72h = {"tone": out_tone, "status": out_status, "text": out_txt}
 
-    # --- Overall Banner Tier (identical wording pattern to Everyday & Scientific) ---
+    # --- Overall Banner Tier (synced with Everyday & Scientific) ---
     if dam_info.get("active"):
         tier_tone, tier_label = "purple", "DEBRIS-DAM ANOMALY (PURPLE): Sudden Creek Drop During Active Rain"
     elif alert == "RED" or creek_now["tone"] == "red":
         tier_tone, tier_label = "red", "TIER 3 (RED): High-Impact Flood & Road Washout Hazard"
     elif alert == "ORANGE" or creek_now["tone"] == "orange":
-        tier_tone, tier_label = "orange", "TIER 2 (ORANGE): Elevated Flood & Road Slide Risk"
+        tier_tone = "orange"
+        tier_label = (
+            "TIER 2 (ORANGE): Incoming Storm Watch (7–24h) — Flood & Slide Risk Ahead"
+            if (is_future_only and creek_now["tone"] != "orange")
+            else "TIER 2 (ORANGE): Elevated Flood & Road Slide Risk"
+        )
     elif alert == "YELLOW" or creek_now["tone"] == "amber":
-        tier_tone, tier_label = "amber", "TIER 1 (YELLOW): Advisory — Wetting Watershed & Slick Road"
+        tier_tone = "amber"
+        tier_label = (
+            "TIER 1 (YELLOW): Outlook Advisory — Dry Now; Incoming Rain & Slick Road"
+            if (is_future_only and creek_now["tone"] != "amber" and road_now["tone"] == "green")
+            else "TIER 1 (YELLOW): Advisory — Wetting Watershed & Slick Road"
+        )
     else:
         tier_tone = "green"
         tier_label = "TIER 0 (GREEN): Normal — Creek Stable & Road Passable"
@@ -531,6 +553,51 @@ def _compute_situation_summary(
         "creek_now": creek_now,
         "outlook_72h": outlook_72h,
     }
+
+
+def _format_nws_alert_bar(al: Dict[str, Any]) -> str:
+    """Formats an official NWS Monterey alert bar with deduplicated title, linked 'Issued', and severity styling."""
+    raw_ev = str(al.get("event") or "Weather Alert").strip()
+    raw_hl = str(al.get("headline") or "").strip()
+    sev = str(al.get("severity") or "").strip().lower()
+
+    body = re.sub(rf"^{re.escape(raw_ev)}\s*[:\-—]*\s*", "", raw_hl, flags=re.IGNORECASE).strip()
+    body = re.sub(r"\s+by\s+NWS\b.*$", "", body, flags=re.IGNORECASE).strip()
+
+    ev_esc = html.escape(raw_ev)
+    body_esc = html.escape(body)
+    link_open = (
+        f'<a href="{NWS_MTR_POINT_URL}" target="_blank" rel="noopener noreferrer" '
+        f'style="color:inherit;text-decoration:underline;font-weight:600;">'
+    )
+    if re.search(r"\bissued\b", body_esc, flags=re.IGNORECASE):
+        body_html = re.sub(
+            r"\b(issued)\b",
+            lambda m: f"{link_open}{m.group(1).capitalize() if m.start() == 0 else m.group(1)}</a>",
+            body_esc,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    elif body_esc:
+        body_html = f'{body_esc} ({link_open}verify on NWS Monterey</a>)'
+    else:
+        body_html = f'{link_open}Verify active alert on NWS Monterey</a>'
+
+    ev_low = raw_ev.lower()
+    if "warning" in ev_low or sev in ("extreme", "severe"):
+        tone = "red"
+    elif "watch" in ev_low:
+        tone = "orange"
+    else:
+        tone = "amber"
+    bg, border, txt = TONE_STYLES[tone]
+    return (
+        f'<div style="background:{bg};border:1px solid {border};'
+        f'border-left:4px solid {txt};border-radius:8px;padding:8px 16px;margin-bottom:12px;'
+        f'font-size:0.83rem;line-height:1.45;color:var(--text-color);">'
+        f'<b style="color:{txt};">Official NWS Monterey (MTR) &mdash; {ev_esc}:</b> {body_html}'
+        f'</div>'
+    )
 
 
 def render_emergency_ops_view(
@@ -592,9 +659,9 @@ def render_emergency_ops_view(
     st.markdown(
         '<style>'
         '[class*="st-key-storm_tone_amber_"] [data-testid="stMetricDelta"], '
-        '[class*="st-key-storm_tone_amber_"] [data-testid="stMetricDelta"] * { color: #f59e0b !important; }'
+        '[class*="st-key-storm_tone_amber_"] [data-testid="stMetricDelta"] * { color: #ca9a04 !important; }'
         '[class*="st-key-storm_tone_orange_"] [data-testid="stMetricDelta"], '
-        '[class*="st-key-storm_tone_orange_"] [data-testid="stMetricDelta"] * { color: #f97316 !important; }'
+        '[class*="st-key-storm_tone_orange_"] [data-testid="stMetricDelta"] * { color: #ea580c !important; }'
         '[class*="st-key-storm_tone_red_"] [data-testid="stMetricDelta"], '
         '[class*="st-key-storm_tone_red_"] [data-testid="stMetricDelta"] * { color: #ef4444 !important; }'
         '[class*="st-key-storm_tone_purple_"] [data-testid="stMetricDelta"], '
@@ -607,7 +674,7 @@ def render_emergency_ops_view(
     radar_ts = (state.get("creek_radar_last_utc") or {}).get("text") or (latest_ok.get("valid_time_utc") if latest_ok else None)
     radar_age = _age_minutes(radar_ts, now_utc)
     if radar_age is None:
-        radar_tone, radar_txt = "slate", "Pending"
+        radar_tone, radar_txt = "slate", "Pre-Install"
     else:
         radar_tone = _age_tone(radar_age)
         radar_txt = f"{'Live' if radar_age <= 15 else ('Delayed' if radar_age <= 45 else 'Stale')} ({radar_age:.0f}m)"
@@ -642,7 +709,7 @@ def render_emergency_ops_view(
             fc_init = "Live"
         fc_txt = fc_init
 
-    dot_hex = {"green": "#10b981", "amber": "#f59e0b", "orange": "#f97316", "red": "#ef4444", "slate": "#64748b"}
+    dot_hex = {"green": "#10b981", "amber": "#eab308", "orange": "#ea580c", "red": "#ef4444", "slate": "#64748b"}
     def _dot(t: str) -> str:
         return f'<span style="color:{dot_hex.get(t, "#64748b")};font-size:0.72rem;">&#9679;</span>'
 
@@ -651,49 +718,50 @@ def render_emergency_ops_view(
 
     rendered_str = now_utc.astimezone(ZoneInfo(LOCAL_TZ)).strftime("%Y-%m-%d %H:%M %Z")
     st.markdown(
-        f'<div class="met-subbanner" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:2px 0 12px 0;">'
-        f'{_seg("STONE OFFICE WX", _dot(wx_tone), wx_txt)}<span style="opacity:0.45;">&bull;</span>'
-        f'{_seg("CREEK RADAR", _dot(radar_tone), radar_txt)}<span style="opacity:0.45;">&bull;</span>'
-        f'{_seg("CREST GAUGES", _dot(crest_tone), crest_txt)}<span style="opacity:0.45;">&bull;</span>'
-        f'{_seg("NWS/MOS INIT", _dot(fc_tone), fc_txt)}<span style="opacity:0.45;">&bull;</span>'
-        f'<span style="white-space:nowrap;opacity:0.82;"><b>UPDATED:</b> {rendered_str}</span>'
+        f'<div class="met-subbanner" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;margin:2px 0 12px 0;">'
+        f'{_seg("STONE OFFICE WX", _dot(wx_tone), wx_txt)}'
+        f'{_seg("CREEK RADAR", _dot(radar_tone), radar_txt)}'
+        f'{_seg("CREST GAUGES", _dot(crest_tone), crest_txt)}'
+        f'{_seg("NWS/MOS INIT", _dot(fc_tone), fc_txt)}'
+        f'<span style="white-space:nowrap;opacity:0.80;margin-left:auto;"><b>UPDATED:</b> {rendered_str}</span>'
         f'</div>',
         unsafe_allow_html=True,
     )
 
-    # --- Unified 3-Column Warning Banner (matches Everyday & Scientific banner geometry & column order) ---
+    # --- Unified 3-Column Warning Banner (matches Everyday & Scientific banner geometry & theme tokens) ---
     sit = _compute_situation_summary(
         s, latest_ok, landmarks, dam_info, i15_in, max_1h_in, ffg_1h, bl,
         wytd, exp24, exp72, p90_72_storm, fzl_min_ft, wet_window, wet_start,
     )
     b_bg, b_border, b_txt = TONE_STYLES[sit["tier_tone"]]
-    accent_hex = {"green": "#10b981", "amber": "#f59e0b", "orange": "#f97316", "red": "#ef4444", "purple": "#a855f7"}
+    bar_hex = {"green": "#10b981", "amber": "#eab308", "orange": "#f97316", "red": "#ef4444", "purple": "#a855f7"}
+    b_bar = bar_hex.get(sit["tier_tone"], b_txt)
+    accent_hex = {"green": "#059669", "amber": "#ca9a04", "orange": "#ea580c", "red": "#ef4444", "purple": "#a855f7"}
 
     def _col_cell(title_lbl: str, item: Dict[str, str]) -> str:
         t = item["tone"]
         st_col = accent_hex[t] if t != "green" else "inherit"
         st_w = "700" if t != "green" else "600"
         return (
-            f'<div style="font-size:0.84rem;line-height:1.45;">'
+            f'<div style="font-size:0.84rem;line-height:1.45;color:var(--text-color);">'
             f'<b>{title_lbl}:</b> <span style="color:{st_col};font-weight:{st_w};">{item["status"]}</span> '
             f'&mdash; <span style="opacity:0.90;">{item["text"]}</span>'
             f'</div>'
         )
 
-    pill_summary = f'API: {api_in:.2f}" &nbsp;|&nbsp; WYTD: {wytd:.2f}" / {bl["slide_in"]:.0f}" &nbsp;|&nbsp; 72h MOS: {exp72:.2f}" (P90 {p90_72_storm:.2f}")'
+    pill_summary = f'API: {api_in:.2f}&quot; &nbsp;|&nbsp; WYTD: {wytd:.2f}&quot; / {bl["slide_in"]:.0f}&quot; &nbsp;|&nbsp; 72h MOS: {exp72:.2f}&quot; (P90 {p90_72_storm:.2f}&quot;)'
     st.markdown(
-        f'<div style="background:{b_bg};border:1px solid {b_border};border-left:5px solid {b_txt};'
-        f'border-radius:10px;padding:14px 18px;margin-bottom:10px;">'
-        f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">'
-        f'<div style="display:flex;align-items:center;gap:9px;font-size:0.95rem;font-weight:800;line-height:1.3;">'
-        f'<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:{b_txt};flex-shrink:0;"></span>'
+        f'<div style="background:{b_bg};border:1.5px solid {b_border};border-left:6px solid {b_bar};'
+        f'border-radius:8px;padding:14px 18px;margin-bottom:10px;color:var(--text-color);">'
+        f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:11px;">'
+        f'<div style="display:flex;align-items:center;gap:9px;font-size:0.96rem;font-weight:800;line-height:1.3;">'
+        f'<span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:{b_bar};flex-shrink:0;"></span>'
         f'<span>CREEK FLOOD &amp; TASSAJARA ROAD WARNING SYSTEM &mdash; <span style="color:{b_txt};">{sit["tier_label"]}</span></span></div>'
-        f'<div style="font-size:0.78rem;font-weight:500;padding:4px 10px;'
-        f'border-radius:6px;background:rgba(15,23,42,0.28);border:1px solid rgba(148,163,184,0.32);white-space:nowrap;">{pill_summary}</div>'
+        f'<div class="tzmc-pill">{pill_summary}</div>'
         f'</div>'
-        f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px 22px;">'
-        f'{_col_cell("Tassajara Road (14-mi Unpaved)", sit["road_now"])}'
-        f'{_col_cell("Tassajara Creek &amp; Bridges", sit["creek_now"])}'
+        f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px 22px;">'
+        f'{_col_cell("Tassajara Road (Now)", sit["road_now"])}'
+        f'{_col_cell("Tassajara Creek &amp; Bridges (Now)", sit["creek_now"])}'
         f'{_col_cell("Incoming 72h Outlook", sit["outlook_72h"])}'
         f'</div>'
         f'</div>',
@@ -703,16 +771,12 @@ def render_emergency_ops_view(
     nws_alerts = (creek_bundle or {}).get("nws_alerts") or []
     if nws_alerts:
         for al in nws_alerts:
-            st.markdown(
-                f'<div style="background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.38);'
-                f'border-left:4px solid #f59e0b;border-radius:8px;padding:8px 16px;margin-bottom:12px;'
-                f'font-size:0.82rem;line-height:1.42;">'
-                f'<b style="color:#f59e0b;">NWS Monterey (MTR) &mdash; {al.get("event")}:</b> {al.get("headline")}'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
+            st.markdown(_format_nws_alert_bar(al), unsafe_allow_html=True)
     else:
-        st.caption("Official NWS Monterey (MTR) Active Alerts for Tassajara point: None active.")
+        st.caption(
+            f"Official NWS Monterey (MTR) Active Alerts: None active "
+            f"([Verify on weather.gov]({NWS_MTR_POINT_URL}))."
+        )
 
     # --- Section 1: Creek Corridor Nowcast (Now–6h) ---
     st.markdown("### Creek Corridor Nowcast (Now–6h)")
@@ -723,7 +787,7 @@ def render_emergency_ops_view(
     clearance_ft = (low_chord_ft - stage_ft) if stage_ft is not None else None
 
     if stage_ft is None:
-        a1_delta, a1_tone = "Placeholder datum", "neutral"
+        a1_delta, a1_tone = "Unsurveyed datum", "neutral"
     elif clearance_ft <= 0:
         a1_delta, a1_tone = "Low chord reached", "red"
     elif clearance_ft <= 2.5:
@@ -745,7 +809,7 @@ def render_emergency_ops_view(
         with st.container(key=f"storm_tone_{a1_tone}_a1"):
             st.metric(
                 "Observed Stage (Footbridge)",
-                f"{stage_ft:.2f} ft" if stage_ft is not None else "Pending",
+                f"{stage_ft:.2f} ft" if stage_ft is not None else "Pre-Install",
                 a1_delta,
                 delta_color="off",
                 help=(
@@ -771,7 +835,7 @@ def render_emergency_ops_view(
         with st.container(key=f"storm_tone_{a2_tone}_a2"):
             st.metric(
                 "Stage Trend (dH/dt)",
-                f"{rise_ft_hr:+.2f} ft/hr" if rise_ft_hr is not None else "Pending",
+                f"{rise_ft_hr:+.2f} ft/hr" if rise_ft_hr is not None else "Pre-Install",
                 a2_delta,
                 delta_color="off",
                 help=(
@@ -937,11 +1001,12 @@ def render_emergency_ops_view(
             fig1.add_trace(go.Scatter(x=[t_start, t_end], y=[0.0, 0.0], mode="lines",
                                       line=dict(color="rgba(0,0,0,0)"), showlegend=False, hoverinfo="skip"), secondary_y=False)
             fig1.add_annotation(x=t_start + pd.Timedelta(hours=36), y=8.5,
-                                text="Awaiting footbridge radar telemetry", showarrow=False, font=dict(size=12, color="#94a3b8"))
+                                text="Awaiting footbridge radar telemetry (unsurveyed placeholder datums)",
+                                showarrow=False, font=dict(size=12, color="#94a3b8"))
             stage_top = 16.5
 
-        creek_elevated = (
-            (stage_ft is not None and stage_ft >= 4.5)
+        creek_elevated = stage_ft is not None and (
+            stage_ft >= 4.5
             or str(s.get("alert_code") or "GREEN").upper() != "GREEN"
             or bool(dam_info.get("active"))
         )
@@ -1000,23 +1065,23 @@ def render_emergency_ops_view(
         # Shaded Snow/Ice Watch Band (5,039-5,850 ft) + Chews Summit dashed line strictly on y2
         caution_top = bl["chews_ft"] + bl["chews_buf_ft"]
         fig2.add_shape(type="rect", xref="x domain", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=caution_top,
-                       fillcolor="rgba(245, 158, 11, 0.11)", line_width=0, layer="below")
+                       fillcolor="rgba(234, 179, 8, 0.11)", line_width=0, layer="below")
         fig2.add_shape(type="line", xref="x domain", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=bl["chews_ft"],
-                       line=dict(color="#f59e0b", width=1.5, dash="dash"))
-        fig2.add_annotation(xref="x domain", x=0.015, yref="y2", y=bl["chews_ft"], xanchor="left", yanchor="bottom",
-                            text=f"Chews Summit ({bl['chews_ft']:,.0f} ft) • +800 ft Watch",
-                            showarrow=False, bgcolor="rgba(15, 23, 42, 0.86)",
-                            bordercolor="rgba(245, 158, 11, 0.65)", borderwidth=1, borderpad=3,
-                            font=dict(size=10, color="#fde68a"))
+                       line=dict(color="#eab308", width=1.5, dash="dash"))
+        fig2.add_annotation(xref="x domain", x=0.01, yref="y2", y=caution_top, xanchor="left", yanchor="bottom",
+                            text=f"Chews Snow/Ice Watch ({bl['chews_ft']:,.0f}–{caution_top:,.0f} ft)",
+                            showarrow=False, bgcolor="rgba(234, 179, 8, 0.16)",
+                            bordercolor="rgba(234, 179, 8, 0.60)", borderwidth=1, borderpad=3,
+                            font=dict(size=10, color="#ca9a04"))
 
         # Heavy 1-hr rain benchmark (0.50 in/hr) on primary rain axis
         fig2.add_shape(type="line", xref="x domain", x0=0, x1=1, yref="y", y0=bl["i60_trig"], y1=bl["i60_trig"],
-                       line=dict(color="rgba(248, 113, 113, 0.55)", width=1.1, dash="dot"))
-        fig2.add_annotation(xref="x domain", x=0.985, yref="y", y=bl["i60_trig"], xanchor="right", yanchor="bottom",
+                       line=dict(color="rgba(239, 68, 68, 0.55)", width=1.1, dash="dot"))
+        fig2.add_annotation(xref="x domain", x=0.99, yref="y", y=bl["i60_trig"], xanchor="right", yanchor="bottom",
                             text=f"Heavy Band ({bl['i60_trig']:.2f}\"/hr)",
-                            showarrow=False, bgcolor="rgba(15, 23, 42, 0.86)",
-                            bordercolor="rgba(248, 113, 113, 0.60)", borderwidth=1, borderpad=3,
-                            font=dict(size=10, color="#fecaca"))
+                            showarrow=False, bgcolor="rgba(239, 68, 68, 0.14)",
+                            bordercolor="rgba(239, 68, 68, 0.55)", borderwidth=1, borderpad=3,
+                            font=dict(size=10, color="#ef4444"))
 
         fig2.update_yaxes(
             title_text="Rain (in/hr)", range=[0, round(rain2_ceil, 2)],
@@ -1098,22 +1163,52 @@ def render_emergency_ops_view(
                     f"{pk_line}{asrc_line}"
                 ),
             )
+            u_val = float(u_stage) if u_stage is not None else 0.0
+            u_tone = "red" if u_val >= 15.0 else ("orange" if u_val >= 13.0 else ("amber" if u_val >= 9.0 else "blue"))
+            u_pct = (u_val / 13.0) * 100.0 if u_stage is not None else 0.0
+            bar_block = _bar_html(
+                u_pct, u_tone,
+                f"Stage vs. NWS Action ({u_val:.2f} / 13.0 ft)" if u_stage is not None else "Stage vs. NWS Action (13.0 ft)",
+                "Mod 15.0 · Rec 16.34 ft",
+            )
+            pk_txt = f"{float(u_pk):.2f} ft{pk_when}" if u_pk is not None else "Pending"
+            asrc_txt = f"{float(asrc_72h):.2f}\" ({asrc_hrs}h)" if asrc_72h is not None else "Pending"
+            ffg_src_lbl = "Live MTR" if ffg_live else "Santa Lucia Baseline"
+            st.markdown(
+                f'<div class="tzmc-card" style="padding:10px 14px;margin-top:8px;font-size:0.79rem;line-height:1.55;">'
+                f'<div style="font-weight:700;margin-bottom:4px;">Basin &amp; Flash Flood Guidance</div>'
+                f'{bar_block}'
+                f'<div style="margin-top:8px;"><b>72h Peak Stage:</b> {pk_txt}</div>'
+                f'<div><b>Arroyo Seco RAWS (ASRC1):</b> {asrc_txt}</div>'
+                f'<div><b>CNRFC FFG (1h / 3h / 6h):</b> {ffg_1h:.2f}&quot; / {ffg_3h:.2f}&quot; / {ffg_6h:.2f}&quot; '
+                f'<span class="tzmc-muted">({ffg_src_lbl})</span></div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
         with col_hist:
             if hist_storms:
-                st.markdown("**Historical Storm Reference Anchors (`data/creek_landmarks.json`):**")
-                md_lines = [
-                    "| Event | 24h | 72h | Peak | Notes |",
-                    "| :--- | :---: | :---: | :---: | :--- |",
-                ]
+                st.markdown("**Historical Storm Reference Anchors**")
+                has_stage = any(hs.get("stage_ft") is not None for hs in hist_storms)
+                if has_stage:
+                    md_lines = ["| Event | 24h | 72h | Peak | Notes |", "| :--- | :---: | :---: | :---: | :--- |"]
+                else:
+                    md_lines = ["| Event | 24h | 72h | Notes |", "| :--- | :---: | :---: | :--- |"]
                 for hs in hist_storms:
                     ev = str(hs.get("event") or "—")
                     r24 = f"{float(hs['rain_24h_in']):.2f}\"" if hs.get("rain_24h_in") is not None else "—"
                     r72 = f"{float(hs['rain_72h_in']):.2f}\"" if hs.get("rain_72h_in") is not None else "—"
-                    stg = f"{float(hs['stage_ft']):.1f} ft" if hs.get("stage_ft") is not None else "—"
                     note = str(hs.get("note") or "").replace("|", "/")
-                    md_lines.append(f"| {ev} | {r24} | {r72} | {stg} | {note} |")
+                    if has_stage:
+                        stg = f"{float(hs['stage_ft']):.1f} ft" if hs.get("stage_ft") is not None else "—"
+                        md_lines.append(f"| {ev} | {r24} | {r72} | {stg} | {note} |")
+                    else:
+                        md_lines.append(f"| {ev} | {r24} | {r72} | {note} |")
                 st.markdown("\n".join(md_lines))
+                st.caption(
+                    "Stone Office WeatherLink archive covers 2018–2022 and mid-2025–Dec 2026 "
+                    "(Jan 2023–mid-2025 missing; *regional estimate). Creek stage unmeasured prior to footbridge radar install."
+                )
 
         st.markdown(
             "**External Reference Links (When WAN Online — Not Scraped):** "

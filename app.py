@@ -141,13 +141,14 @@ st.markdown(
         opacity: 0.88;
     }
     .tzmc-pill {
-        font-size: 0.80rem;
+        font-size: 0.78rem;
         font-weight: 600;
         color: var(--text-color);
         background: var(--secondary-background-color);
-        border: 1px solid rgba(148, 163, 184, 0.40);
+        border: 1px solid rgba(148, 163, 184, 0.38);
         padding: 4px 10px;
-        border-radius: 4px;
+        border-radius: 6px;
+        white-space: nowrap;
     }
     </style>
     """,
@@ -2039,7 +2040,11 @@ def get_weather_icon_and_label(
 # ---------------------------------------------------------------------------
 # Early Flood & Tassajara Road Washout Warning UI Components
 # ---------------------------------------------------------------------------
-def render_flood_and_road_warning_banner(hydro_summary: dict, is_scientific: bool = False):
+def render_flood_and_road_warning_banner(
+    hydro_summary: dict,
+    is_scientific: bool = False,
+    wet_window: str = "",
+):
     """
     Renders a high-visibility 4-Tier Creek Flood & Tassajara Road Passability
     Warning Banner for both the Everyday Community View and Scientific MOS Suite.
@@ -2047,19 +2052,18 @@ def render_flood_and_road_warning_banner(hydro_summary: dict, is_scientific: boo
     if not isinstance(hydro_summary, dict) or not hydro_summary:
         return
 
-    code = str(hydro_summary.get("alert_code", "GREEN"))
+    code = str(hydro_summary.get("alert_code", "GREEN")).upper()
     tier_num = int(hydro_summary.get("alert_tier", 0))
     label = str(hydro_summary.get("alert_label", "Normal — Creek Stable & Road Passable"))
-    icon = str(hydro_summary.get("icon", "🟢"))
     color_hex = str(hydro_summary.get("color_hex", "#10b981"))
     bg_rgba = str(hydro_summary.get("bg_rgba", "rgba(16, 185, 129, 0.14)"))
-    border_rgba = str(hydro_summary.get("border_rgba", "rgba(16, 185, 129, 0.45)"))
+    border_rgba = str(hydro_summary.get("border_rgba", "rgba(16, 185, 129, 0.55)"))
 
     tier_accent_map = {
         "GREEN": "#059669",
-        "YELLOW": "#b45309",
-        "ORANGE": "#c2410c",
-        "RED": "#dc2626",
+        "YELLOW": "#ca9a04",
+        "ORANGE": "#ea580c",
+        "RED": "#ef4444",
     }
     tier_text_color = tier_accent_map.get(code, color_hex)
 
@@ -2081,6 +2085,31 @@ def render_flood_and_road_warning_banner(hydro_summary: dict, is_scientific: boo
     creek_status = str(hydro_summary.get("creek_status", "Stable Baseflow"))
     action_text = str(hydro_summary.get("recommended_action", "Routine canyon operations."))
     trigger_text = str(hydro_summary.get("trigger_summary", "Catchment stable."))
+    reasons = [str(r) for r in (hydro_summary.get("trigger_reasons") or [])]
+
+    is_future_only = (
+        code != "GREEN"
+        and len(reasons) > 0
+        and all(r.startswith(("24h Watch:", "72h Outlook:")) for r in reasons)
+    )
+    currently_dry = api_in < 2.0 and rain_24_in < 0.25
+
+    if is_future_only:
+        if code == "YELLOW":
+            label = (
+                "Outlook Advisory — Dry Now; Incoming Rain & Slick Road"
+                if currently_dry
+                else "Hydrological Advisory — Incoming Rain & Wetting Catchment"
+            )
+            if currently_dry:
+                road_status = "Currently Open / Passable — Expect muddy, slick clay grades once rain arrives"
+                creek_status = "Currently Stable Baseflow — Expect moderate rise as storm runoff arrives"
+                action_text = "Routine travel OK now; plan 4WD and postpone low-clearance trips once rain begins."
+        elif code == "ORANGE":
+            label = "Incoming Storm Watch (7–24h) — Heavy Rain & Road Risk Ahead"
+            if currently_dry:
+                road_status = "Currently Passable — Hazardous slipout, rutting & rockslide danger expected within 24h"
+                creek_status = "Currently Stable — Rapid rise & woody debris mobilization expected within 24h"
 
     tech_line = (
         f'<div class="tzmc-muted" style="font-family: monospace; font-size: 0.78rem; '
@@ -2089,38 +2118,59 @@ def render_flood_and_road_warning_banner(hydro_summary: dict, is_scientific: boo
         f'API<sub>t</sub> = {api_in:.2f} in ({api_mm:.1f} mm, k<sub>day</sub>={decay_k_day:.3f}) &bull; '
         f'24h Peak API = {proj_api_24_in:.2f} in &bull; '
         f'Runoff Coeff C = {c_val:.2f} ({c_pct:.0f}%) &bull; '
-        f'24h Rain Obs/Fcst = {rain_24_in:.2f}" / {fc_qpf_24_in:.2f}" &bull; '
-        f'72h MOS QPF = {fc_qpf_72_in:.2f}" &bull; '
+        f'24h Rain Obs/Fcst = {rain_24_in:.2f}&quot; / {fc_qpf_24_in:.2f}&quot; &bull; '
+        f'72h MOS QPF = {fc_qpf_72_in:.2f}&quot; &bull; '
         f'Peak 24h P90 Rate = {peak_p90_rate_in:.2f} in/hr &bull; '
         f'Routed Creek Q = {discharge_cfs:.1f} CFS (24h Peak: {peak_discharge_24_cfs:.1f} CFS)'
         f'</div>'
     )
 
+    if is_scientific:
+        trig_lbl = "Forecast Outlook Triggers:" if is_future_only else "Active Diagnostic Triggers:"
+        detail_line = (
+            f'<div class="tzmc-subtle" style="font-size: 0.81rem; margin-top: 8px;">'
+            f'<b>{trig_lbl}</b> {trigger_text}</div>'
+        )
+    elif code == "GREEN":
+        detail_line = ""
+    elif is_future_only:
+        win_clause = f" ({wet_window})" if wet_window and wet_window != "Dry through 72h" else " over the next 72 hours"
+        detail_line = (
+            f'<div class="tzmc-subtle" style="font-size: 0.82rem; margin-top: 8px;">'
+            f'<b>Outlook Summary:</b> {fc_qpf_72_in:.2f}&quot; of rain forecast{win_clause}; '
+            f'unpaved road grades will turn slick and creek flow will rise.</div>'
+        )
+    else:
+        detail_line = (
+            f'<div class="tzmc-subtle" style="font-size: 0.82rem; margin-top: 8px;">'
+            f'<b>Active Conditions:</b> {rain_24_in:.2f}&quot; observed in the past 24h with '
+            f'{fc_qpf_24_in:.2f}&quot; more forecast in the next 24h.</div>'
+        )
+
     banner_pill = (
-        f'Soil Wetness API: {api_in:.2f}" &nbsp;|&nbsp; Runoff C: {c_pct:.0f}% &nbsp;|&nbsp; 24h Peak Q: {peak_discharge_24_cfs:.0f} CFS'
+        f'Soil Wetness API: {api_in:.2f}&quot; &nbsp;|&nbsp; Runoff C: {c_pct:.0f}% &nbsp;|&nbsp; 24h Peak Q: {peak_discharge_24_cfs:.0f} CFS'
         if is_scientific
-        else f'Past 24h Rain: {rain_24_in:.2f}" &nbsp;|&nbsp; Next 24h Fcst: {fc_qpf_24_in:.2f}" &nbsp;|&nbsp; Next 72h: {fc_qpf_72_in:.2f}"'
+        else f'Past 24h Rain: {rain_24_in:.2f}&quot; &nbsp;|&nbsp; Next 24h Fcst: {fc_qpf_24_in:.2f}&quot; &nbsp;|&nbsp; Next 72h: {fc_qpf_72_in:.2f}&quot;'
     )
     st.markdown(
         f'<div style="background: {bg_rgba}; border: 1.5px solid {border_rgba}; '
         f'border-left: 6px solid {color_hex}; border-radius: 8px; '
-        f'padding: 14px 18px; margin-bottom: 1.1rem; color: var(--text-color);">'
+        f'padding: 14px 18px; margin-bottom: 1.0rem; color: var(--text-color);">'
         f'<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">'
-        f'<div style="font-size: 1.05rem; font-weight: 700; color: var(--text-color);">'
-        f'{icon} CREEK FLOOD &amp; TASSAJARA ROAD WARNING SYSTEM — '
-        f'<span style="color: {tier_text_color};">TIER {tier_num} ({code}): {label}</span>'
+        f'<div style="display: flex; align-items: center; gap: 9px; font-size: 0.96rem; font-weight: 800; line-height: 1.3; color: var(--text-color);">'
+        f'<span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:{color_hex};flex-shrink:0;"></span>'
+        f'<span>CREEK FLOOD &amp; TASSAJARA ROAD WARNING SYSTEM &mdash; '
+        f'<span style="color: {tier_text_color};">TIER {tier_num} ({code}): {label}</span></span>'
         f'</div>'
         f'<div class="tzmc-pill">{banner_pill}</div>'
         f'</div>'
-        f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); '
-        f'gap: 10px; margin-top: 10px; font-size: 0.86rem; color: var(--text-color);">'
-        f'<div><b>🛣️ Tassajara Road (14-mi Unpaved):</b> {road_status}</div>'
-        f'<div><b>🌊 Tassajara Creek &amp; Bridges:</b> {creek_status}</div>'
-        f'<div><b>⚡ Operational Action:</b> {action_text}</div>'
+        f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); '
+        f'gap: 10px 22px; margin-top: 11px; font-size: 0.85rem; line-height: 1.45; color: var(--text-color);">'
+        f'<div><b>Tassajara Road (14-mi Unpaved):</b> {road_status}</div>'
+        f'<div><b>Tassajara Creek &amp; Bridges:</b> {creek_status}</div>'
+        f'<div><b>Operational Action:</b> {action_text}</div>'
         f'</div>'
-        f'<div class="tzmc-subtle" style="font-size: 0.81rem; margin-top: 6px;">'
-        f'<b>Active Diagnostic Triggers:</b> {trigger_text}'
-        f'</div>'
+        f'{detail_line}'
         f'{tech_line if is_scientific else ""}'
         f'</div>',
         unsafe_allow_html=True,
@@ -2152,21 +2202,42 @@ def render_hydro_risk_section(
     # 1. 4-Card Hydrological KPI Row
     hc1, hc2, hc3, hc4 = st.columns(4)
     k_day_disp = float(s.get("decay_k_daily_equiv", s["decay_k"] ** 24))
+    ro_72_in = max(
+        float(s.get("peak_runoff_24hr_in_hr", 0.0)),
+        float(pd.to_numeric(proj_df.head(72)["projected_runoff_in_hr"], errors="coerce").fillna(0.0).max())
+        if (not proj_df.empty and "projected_runoff_in_hr" in proj_df.columns)
+        else 0.0,
+    )
+    p90_72_rate_in = (
+        float(pd.to_numeric(proj_df.head(72)["mos_qpf_p90_mm"], errors="coerce").fillna(0.0).max()) / MM_PER_INCH
+        if (not proj_df.empty and "mos_qpf_p90_mm" in proj_df.columns)
+        else float(s.get("peak_p90_1hr_24h_in", 0.0))
+    )
+    q_72_cfs = max(
+        float(s.get("peak_discharge_24hr_cfs", 6.5)),
+        float(pd.to_numeric(proj_df.head(72)["projected_discharge_cfs"], errors="coerce").fillna(0.0).max())
+        if (not proj_df.empty and "projected_discharge_cfs" in proj_df.columns)
+        else 6.5,
+    )
     hc1.metric(
         "Antecedent Wetness (API_t)",
-        f"{s['api_in']:.2f} in ({s['api_mm']:.1f} mm)",
-        f"24h Peak: {s['projected_max_api_24h_in']:.2f} in | Daily k={k_day_disp:.3f}",
+        f"{s['api_in']:.2f}\" ({s['api_mm']:.0f} mm)",
+        f"24h Peak: {s['projected_max_api_24h_in']:.2f}\" | k_day={k_day_disp:.3f}",
         delta_color="off",
         help=(
-            "Multi-day Antecedent Precipitation Index (API_t = API_{t-1} * k_hr + P_t, where k_hr = k_day^(1/24)) "
-            "tracking soil moisture storage across the rocky Santa Lucia chaparral and mixed-oak catchment. "
-            f"Values above {YELLOW_API_MM/MM_PER_INCH:.2f} in indicate primed soil; above {ORANGE_API_MM/MM_PER_INCH:.2f} in indicate saturation."
+            "Multi-day Antecedent Precipitation Index tracking catchment soil moisture "
+            "(API_t = API_{t-1} * k_hr + P_t).  \n"
+            f"**Daily k (`k_day`, 0.86–0.94):** Fraction of soil moisture retained after 24 hours of "
+            f"drainage and evapotranspiration (today's {k_day_disp:.3f} means {k_day_disp*100:.1f}% stays "
+            f"per day and {(1-k_day_disp)*100:.1f}% drains/evaporates). Rises toward 0.94 in cool, humid "
+            "winter air and drops toward 0.86 during warm, dry spells; applied hourly as k_hr = k_day^(1/24).  \n"
+            f"**Thresholds:** > {YELLOW_API_MM/MM_PER_INCH:.2f}\" primed; > {ORANGE_API_MM/MM_PER_INCH:.2f}\" saturated."
         ),
     )
     hc2.metric(
-        "Effective Runoff Coefficient (C)",
-        f"{s['runoff_coeff_pct']:.1f} % (C = {s['runoff_coeff_c']:.2f})",
-        f"Headwater Spillover: {s['upstream_spillover_in']:.2f} in/hr",
+        "Runoff Coefficient (C)",
+        f"{s['runoff_coeff_pct']:.1f}% (C={s['runoff_coeff_c']:.2f})",
+        f"Ridge Spillover: {s['upstream_spillover_in']:.2f}\"/hr",
         delta_color="off",
         help=(
             "Nonlinear fraction of net rainfall (after 1.0 mm/hr initial abstraction) converted into "
@@ -2175,24 +2246,27 @@ def render_hydro_risk_section(
         ),
     )
     hc3.metric(
-        "Projected Peak Runoff (6h / 24h)",
-        f"{s['peak_runoff_24hr_in_hr']:.2f} in/hr ({s['peak_runoff_24hr_mm_hr']:.1f} mm/hr)",
-        f"Next 6h Peak: {s['peak_runoff_6hr_in_hr']:.2f} in/hr | P90 Rain: {s['peak_p90_1hr_24h_in']:.2f} in/hr",
+        "Peak Runoff (6h / 24h / 72h)",
+        f"{s['peak_runoff_6hr_in_hr']:.2f} / {s['peak_runoff_24hr_in_hr']:.2f} / {ro_72_in:.2f}",
+        f"in/hr · 72h P90 Rain: {p90_72_rate_in:.2f}\"/hr",
         delta_color="off",
         help=(
-            "Maximum hourly effective runoff rate expected over the next 6 and 24 hours, "
-            "paired with the 90th-percentile (P90) downpour intensity."
+            "Maximum hourly effective surface runoff (in/hr) expected over the next 6h, 24h, and 72h.  \n"
+            f"**Metric equivalents:** 6h {s['peak_runoff_6hr_mm_hr']:.1f} mm/hr · "
+            f"24h {s['peak_runoff_24hr_mm_hr']:.1f} mm/hr · 72h {ro_72_in * MM_PER_INCH:.1f} mm/hr.  \n"
+            f"**P90 Rain Ceiling:** 24h max {s['peak_p90_1hr_24h_in']:.2f}\"/hr · 72h max {p90_72_rate_in:.2f}\"/hr."
         ),
     )
     hc4.metric(
-        "Tassajara Creek Discharge Index",
+        "Creek Discharge Index",
         f"{s['discharge_index_cfs']:.1f} CFS",
-        f"24h Peak: {s['peak_discharge_24hr_cfs']:.1f} CFS (P90: {s['peak_discharge_p90_24hr_cfs']:.0f} CFS)",
+        f"24h: {s['peak_discharge_24hr_cfs']:.1f} | 72h: {q_72_cfs:.0f} CFS",
         delta_color="off",
         help=(
             "Estimated discharge (CFS) routed through the 72 km^2 upper Tassajara Creek watershed "
             "(Pine Ridge, Black Cone, Chews Ridge) using a mass-conserving 4-hour quickflow + "
-            "shallow subsurface interflow model."
+            "shallow subsurface interflow model.  \n"
+            f"**24h P90 Surge Ceiling:** {s['peak_discharge_p90_24hr_cfs']:.0f} CFS."
         ),
     )
 
@@ -2287,7 +2361,7 @@ def render_hydro_risk_section(
                     y=h_sub["api_in"],
                     mode="lines",
                     line=dict(color="#059669", width=2.4),
-                    name="Observed Spin-Up API (in)",
+                    name="Obs API (in)",
                 ),
                 row=1,
                 col=1,
@@ -2299,7 +2373,7 @@ def render_hydro_risk_section(
                     y=(h_sub["runoff_coeff_c"] * 100.0).round(1),
                     mode="lines",
                     line=dict(color="#9333ea", width=1.8, dash="dot"),
-                    name="Runoff Coeff C (%)",
+                    name="Runoff C (%)",
                 ),
                 row=1,
                 col=1,
@@ -2311,7 +2385,7 @@ def render_hydro_risk_section(
                     y=h_sub["discharge_index_cfs"],
                     mode="lines",
                     line=dict(color="#059669", width=2.3),
-                    name="Estimated Historical Creek Q (CFS)",
+                    name="Obs Creek Q (CFS)",
                 ),
                 row=2,
                 col=1,
@@ -2321,7 +2395,7 @@ def render_hydro_risk_section(
                 go.Bar(
                     x=h_sub["valid_local"],
                     y=(h_sub["runoff_mm_hr"] / MM_PER_INCH).round(3),
-                    name="Observed Effective Runoff (in/hr)",
+                    name="Obs Runoff (in/hr)",
                     marker_color="#10b981",
                     opacity=0.70,
                 ),
@@ -2351,7 +2425,7 @@ def render_hydro_risk_section(
                     y=p_line["projected_api_p90_in"],
                     mode="lines",
                     line=dict(color="rgba(220, 38, 38, 0.75)", width=1.6, dash="dash"),
-                    name="Projected P90 Storm API (in)",
+                    name="P90 API (in)",
                 ),
                 row=1,
                 col=1,
@@ -2363,7 +2437,7 @@ def render_hydro_risk_section(
                     y=p_line["projected_api_in"],
                     mode="lines",
                     line=dict(color="#0284c7", width=2.6),
-                    name="Projected Expected API (in)",
+                    name="Exp API (in)",
                 ),
                 row=1,
                 col=1,
@@ -2375,7 +2449,7 @@ def render_hydro_risk_section(
                     y=(p_line["projected_runoff_coeff"] * 100.0).round(1),
                     mode="lines",
                     line=dict(color="#9333ea", width=1.8, dash="dot"),
-                    name="Runoff Coeff C (%)",
+                    name="Runoff C (%)",
                     showlegend=h_sub.empty,
                 ),
                 row=1,
@@ -2391,7 +2465,7 @@ def render_hydro_risk_section(
                     fill="tozeroy",
                     fillcolor="rgba(239, 68, 68, 0.12)",
                     line=dict(color="rgba(220, 38, 38, 0.75)", width=1.6, dash="dash"),
-                    name="Projected P90 Surge Q (CFS)",
+                    name="P90 Creek Q (CFS)",
                 ),
                 row=2,
                 col=1,
@@ -2403,7 +2477,7 @@ def render_hydro_risk_section(
                     y=p_line["projected_discharge_cfs"],
                     mode="lines",
                     line=dict(color="#0284c7", width=2.6),
-                    name="Projected Expected Creek Q (CFS)",
+                    name="Exp Creek Q (CFS)",
                 ),
                 row=2,
                 col=1,
@@ -2413,7 +2487,7 @@ def render_hydro_risk_section(
                 go.Bar(
                     x=p_sub["valid_local"],
                     y=p_sub["projected_runoff_in_hr"],
-                    name="Projected Effective Runoff (in/hr)",
+                    name="Fcst Runoff (in/hr)",
                     marker_color="#0ea5e9",
                     opacity=0.70,
                 ),
@@ -2503,11 +2577,17 @@ def render_hydro_risk_section(
             col=1,
             secondary_y=False,
         )
-        _max_ro_in = max(0.05, float(s.get("peak_runoff_24hr_in_hr") or 0.0) * 1.25)
+        _ro_h = float(pd.to_numeric(h_sub["runoff_mm_hr"], errors="coerce").fillna(0.0).max()) / MM_PER_INCH if (not h_sub.empty and "runoff_mm_hr" in h_sub.columns) else 0.0
+        _ro_p = float(pd.to_numeric(p_sub["projected_runoff_in_hr"], errors="coerce").fillna(0.0).max()) if (not p_sub.empty and "projected_runoff_in_hr" in p_sub.columns) else 0.0
+        _ro_pk = max(_ro_h, _ro_p, 0.04)
+        _ro_step = 0.02 if _ro_pk <= 0.08 else (0.05 if _ro_pk <= 0.20 else (0.10 if _ro_pk <= 0.45 else (0.25 if _ro_pk <= 1.0 else 0.50)))
+        _ro_top = max(4.0 * _ro_step, math.ceil((_ro_pk * 1.2) / _ro_step) * _ro_step)
         fig_hydro.update_yaxes(
             title_text="Runoff Rate (in/hr)",
-            range=[0, round(_max_ro_in, 2)],
-            nticks=5,
+            range=[0, round(_ro_top, 3)],
+            tickmode="linear",
+            tick0=0.0,
+            dtick=_ro_step,
             showgrid=False,
             row=2,
             col=1,
@@ -2530,7 +2610,16 @@ def render_hydro_risk_section(
         expanded=False,
     ):
         st.markdown("#### 1. TZMC Multi-Tier Flood & Road Washout Severity Matrix")
-        st.dataframe(pd.DataFrame(get_severity_matrix_rows()), width="stretch", hide_index=True)
+        _m_md = [
+            "| Alert Tier | Soil Saturation & Rain Triggers | Tassajara Creek | Tassajara Road | Operational Protocol |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for _mr in get_severity_matrix_rows():
+            _m_md.append(
+                f"| {_mr['Alert Tier']} | {_mr['Soil Saturation & Rain Triggers']} | "
+                f"{_mr['Tassajara Creek Response']} | {_mr['Tassajara Road Passability']} | {_mr['Operational Protocol']} |"
+            )
+        st.markdown("\n".join(_m_md))
 
         if not proj_df.empty:
             st.markdown("#### 2. Hourly Projected Catchment Saturation & Routed Creek Hydrograph (Next 72 Hours)")
@@ -2571,12 +2660,35 @@ def render_layman_forecast_view(
     now_hour_utc: datetime,
     hydro_bundle: dict = None,
     creek_bundle: dict = None,
+    everyday_status_line: str = "",
 ):
     """Renders the intuitive, jargon-free Everyday Weather Forecast Page for TZMC."""
     future_fc_df = filter_future_horizon(future_fc_df, now_hour_utc)
 
+    if everyday_status_line:
+        st.caption(everyday_status_line)
+
+    wet_window_everyday = ""
+    if not future_fc_df.empty and "mos_qpf_mm" in future_fc_df.columns:
+        _fc72_ev = future_fc_df.head(72)
+        _wet_ev = _fc72_ev[pd.to_numeric(_fc72_ev["mos_qpf_mm"], errors="coerce").fillna(0.0) >= 0.254]
+        if not _wet_ev.empty:
+            _d0 = pd.to_datetime(_wet_ev.iloc[0]["valid_time_utc"], utc=True).tz_convert(LOCAL_TZ)
+            _d1 = pd.to_datetime(_wet_ev.iloc[-1]["valid_time_utc"], utc=True).tz_convert(LOCAL_TZ)
+            _s0 = f"{_d0.strftime('%a')} {int(_d0.strftime('%I'))} {_d0.strftime('%p')}"
+            _s1 = (
+                f"{int(_d1.strftime('%I'))} {_d1.strftime('%p')}"
+                if _d0.date() == _d1.date()
+                else f"{_d1.strftime('%a')} {int(_d1.strftime('%I'))} {_d1.strftime('%p')}"
+            )
+            wet_window_everyday = f"{_s0}–{_s1}"
+
     if isinstance(hydro_bundle, dict) and "summary" in hydro_bundle:
-        render_flood_and_road_warning_banner(hydro_bundle["summary"], is_scientific=False)
+        render_flood_and_road_warning_banner(
+            hydro_bundle["summary"],
+            is_scientific=False,
+            wet_window=wet_window_everyday,
+        )
 
     if not obs_df.empty:
         latest = obs_df.iloc[0]
@@ -2703,8 +2815,6 @@ def render_layman_forecast_view(
             f'</div></div>'
             f'<div class="tzmc-subtle" style="font-size: 0.90rem; margin-top: 8px;">'
             f'{sun_badge}</div>'
-            f'<div class="tzmc-muted" style="font-size: 0.78rem; margin-top: 10px;">'
-            f'Updated: {last_obs_str}</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -2799,40 +2909,39 @@ def render_layman_forecast_view(
                 )
 
         with adv2:
-            h_code = (
-                hydro_bundle["summary"]["alert_code"]
-                if isinstance(hydro_bundle, dict) and "summary" in hydro_bundle
-                else "GREEN"
-            )
-            h_road = (
-                hydro_bundle["summary"]["road_status"]
-                if isinstance(hydro_bundle, dict) and "summary" in hydro_bundle
-                else ""
-            )
-            if h_code == "RED":
+            fzl_min_72_ft = None
+            if "om_freezing_level_m" in next_72.columns:
+                _fzl_s = pd.to_numeric(next_72["om_freezing_level_m"], errors="coerce").dropna()
+                if not _fzl_s.empty:
+                    fzl_min_72_ft = round(float(_fzl_s.min()) * 3.28084, 0)
+            has_rain_72 = rain_72_in >= 0.10 or max_pop_72 >= 40.0
+            win_txt = wet_window_everyday if wet_window_everyday else "over the next 3 days"
+            if has_rain_72 and fzl_min_72_ft is not None and fzl_min_72_ft <= 5039.0:
                 st.error(
-                    f"🔴 **ROAD CLOSURE / FLASH FLOOD WARNING:** **{rain_72_in:.2f} in** forecast "
-                    f"(P90: **{p90_rain_72_in:.2f} in**). {h_road}"
+                    f"❄️ **Rain & Chews Summit Snow/Ice:** Rain expected **{win_txt}** "
+                    f"(~**{rain_72_in:.2f} in**). Freezing level dips to **{fzl_min_72_ft:,.0f} ft** — "
+                    f"expect snow or ice over Chews Ridge (5,039 ft)."
                 )
-            elif h_code == "ORANGE":
+            elif has_rain_72 and fzl_min_72_ft is not None and fzl_min_72_ft <= 5850.0:
                 st.warning(
-                    f"🟠 **Tassajara Road & Creek Watch:** **{rain_72_in:.2f} in** forecast over 3 days "
-                    f"(P90: **{p90_rain_72_in:.2f} in**). {h_road}"
+                    f"🌨️ **Rain Timing & Summit Slush Watch:** Rain expected **{win_txt}** "
+                    f"(~**{rain_72_in:.2f} in**). Freezing level dips to **{fzl_min_72_ft:,.0f} ft** — "
+                    f"wet snow or ice possible near Chews Summit (5,039 ft)."
                 )
-            elif h_code == "YELLOW":
-                st.info(
-                    f"🟡 **Wet Road Advisory (Next 3 Days):** **{rain_72_in:.2f} in** forecast "
-                    f"({max_pop_72:.0f}% chance). Expect damp to muddy grades on Tassajara Rd."
+            elif has_rain_72:
+                summit_note = (
+                    f" Chews Summit (5,039 ft) stays above freezing (min ~{fzl_min_72_ft:,.0f} ft)."
+                    if fzl_min_72_ft is not None
+                    else ""
                 )
-            elif rain_72_in >= 0.10 or max_pop_72 >= 40:
                 st.info(
-                    f"🚗 **Light-Rain Road Caution (Flood Risk: GREEN):** **{rain_72_in:.2f} in** forecast "
-                    f"({max_pop_72:.0f}% chance). Creek is stable, but clay grades on Tassajara Rd may turn slick for 2WD."
+                    f"🌧️ **Rain Timing (Next 3 Days):** Expected **{win_txt}** "
+                    f"(~**{rain_72_in:.2f} in** total, {max_pop_72:.0f}% max chance).{summit_note}"
                 )
             else:
                 st.success(
-                    f"🟢 **Dry Road & Trail Conditions:** No significant rain expected over "
-                    f"the next 72 hours (Rain chance {max_pop_72:.0f}%)."
+                    f"☀️ **Dry Roads & Pass (Next 3 Days):** No significant rain expected "
+                    f"(max chance {max_pop_72:.0f}%); Chews Ridge summit stays dry and snow-free."
                 )
 
         with adv3:
@@ -3323,8 +3432,17 @@ else:
 if not future_fc_df.empty and "issue_time_utc" in future_fc_df.columns:
     fc_issue_dt = pd.to_datetime(future_fc_df.iloc[0]["issue_time_utc"], utc=True).tz_convert(LOCAL_TZ)
     fc_issue_str = fc_issue_dt.strftime("%Y-%m-%d %H:%M %Z")
+    fc_short_str = f"{int(fc_issue_dt.strftime('%I'))}:{fc_issue_dt.strftime('%M %p %Z')}"
 else:
     fc_issue_str = "N/A"
+    fc_short_str = "N/A"
+
+if not obs_df.empty and "valid_time_utc" in obs_df.columns:
+    _obs_short = f"{last_obs_dt.strftime('%b')} {last_obs_dt.day}, {int(last_obs_dt.strftime('%I'))}:{last_obs_dt.strftime('%M %p %Z')}"
+    _obs_state = "Live" if obs_age_min <= 90.0 else f"Delayed ({obs_age_min/60.0:.1f}h old)"
+    everyday_status_line = f"Stone Office (1,529 ft) · Observed {_obs_short} ({_obs_state}) · Forecast updated {fc_short_str}"
+else:
+    everyday_status_line = f"Stone Office (1,529 ft) · Awaiting live telemetry · Forecast updated {fc_short_str}"
 
 online_refs = [stid for stid, d in ref_dict.items() if d.get("online")]
 ref_banner_str = (
@@ -3357,8 +3475,9 @@ with view_col1:
         index=0,
         horizontal=True,
         help=(
-            "Switch between an intuitive, plain-English canyon weather forecast page "
-            "and the full atmospheric data science & MOS verification suite."
+            "Everyday Forecast: plain-English canyon weather & 7-day planner. "
+            "Storm Watch: road, creek, and incoming-storm triage for staff & directors. "
+            "Scientific & Statistical MOS Suite: full hydrology, verification & model diagnostics."
         ),
     )
 with view_col2:
@@ -3374,7 +3493,7 @@ with view_col2:
     else:
         smooth_sci_curve = True
 
-if not view_mode.startswith("⛈️"):
+if view_mode.startswith("🔬"):
     st.markdown(
         f'<div class="met-subbanner">'
         f'<b>PRIMARY ISS:</b> Stone Office Davis Vantage Pro2 '
@@ -3393,6 +3512,7 @@ if view_mode.startswith("🌤️"):
         obs_df=obs_df, future_fc_df=future_fc_df, ref_dict=ref_dict,
         solar_state=solar_state, solar_el=solar_el, last_obs_str=last_obs_str,
         now_hour_utc=now_hour_utc, hydro_bundle=hydro_bundle, creek_bundle=creek_bundle,
+        everyday_status_line=everyday_status_line,
     )
 elif view_mode.startswith("⛈️"):
     render_emergency_ops_view(obs_df, future_fc_df, ref_dict, hydro_bundle, creek_bundle, now_utc)
@@ -3948,11 +4068,12 @@ else:
             corr_f_series - 0.4,
         )
         raw_nws_f = c_to_f(get_col(combined_df, "raw_nws_temp_c", corr_c_series))
-        dew_f_series = c_to_f(
-            get_col(combined_df, "actual_dewpoint_c", np.nan).combine_first(
-                get_col(combined_df, "nws_dewpoint_c", corr_c_series - 5.0)
-            )
+        _act_dew_c = get_col(combined_df, "actual_dewpoint_c", np.nan)
+        _fc_dew_c = np.minimum(
+            get_col(combined_df, "nws_dewpoint_c", corr_c_series - 5.0),
+            corr_c_series,
         )
+        dew_f_series = c_to_f(_act_dew_c.combine_first(_fc_dew_c))
 
         fig.add_trace(
             go.Scatter(
@@ -3961,7 +4082,7 @@ else:
                 fill="toself",
                 fillcolor="rgba(234, 88, 12, 0.16)",
                 line=dict(color="rgba(255,255,255,0)"),
-                name="MOS P10–P90 Confidence Band",
+                name="MOS P10–P90",
                 hoverinfo="skip",
             ),
             row=1,
@@ -3973,7 +4094,7 @@ else:
                 y=dew_f_series.round(1),
                 mode="lines",
                 line=dict(color="rgba(2, 132, 199, 0.65)", width=1.4, dash="dot"),
-                name="Dewpoint Temperature (°F)",
+                name="Dewpoint (°F)",
                 hovertemplate="<b>Dewpoint</b>: %{y:.1f} °F<extra></extra>",
             ),
             row=1,
@@ -3985,7 +4106,7 @@ else:
                 y=raw_nws_f.round(1),
                 mode="lines",
                 line=dict(color="#2563eb", width=2.0, dash="dash"),
-                name="Raw NWS Grid Forecast (°F)",
+                name="Raw NWS (°F)",
                 hovertemplate="<b>Raw NWS Temp</b>: %{y:.1f} °F<extra></extra>",
             ),
             row=1,
@@ -3998,7 +4119,7 @@ else:
                 customdata=np.column_stack([p10_f.round(1), p90_f.round(1)]),
                 mode="lines",
                 line=dict(color="#ea580c", width=2.8),
-                name="Tassajara MOS Corrected (°F)",
+                name="MOS Temp (°F)",
                 hovertemplate="<b>MOS Temp</b>: %{y:.1f} °F <i>[P10: %{customdata[0]:.1f}°, P90: %{customdata[1]:.1f}°]</i><extra></extra>",
             ),
             row=1,
@@ -4016,7 +4137,7 @@ else:
                         mode="lines+markers",
                         line=dict(color="#059669", width=2.2),
                         marker=dict(color="#059669", size=5.5, symbol="circle"),
-                        name="Stone Office Observed (°F)",
+                        name="Obs Temp (°F)",
                         hovertemplate="<b>Observed Temp</b>: %{y:.1f} °F<extra></extra>",
                     ),
                     row=1,
@@ -4060,7 +4181,7 @@ else:
                 y=obs_gust_mph.round(1),
                 mode="lines",
                 line=dict(color="#059669", width=2.0),
-                name="Observed Canyon Gust (466m, mph)",
+                name="Obs Gust (466m)",
                 hovertemplate="<b>Observed Canyon Gust</b>: %{y:.1f} mph<extra></extra>",
             ),
             row=2,
@@ -4073,7 +4194,7 @@ else:
                 y=pd.Series(fc_gust_mph).round(1),
                 mode="lines",
                 line=dict(color="#d97706", width=2.0, dash="dash"),
-                name="Forecast Ridge-Grid Gust (880m NWP, mph)",
+                name="Fcst Gust (880m)",
                 hovertemplate="<b>Forecast 880m Gust</b>: %{y:.1f} mph<extra></extra>",
             ),
             row=2,
@@ -4086,7 +4207,7 @@ else:
                 y=rh_series.round(0),
                 mode="lines",
                 line=dict(color="#9333ea", width=1.8, dash="dot"),
-                name="Relative Humidity (%)",
+                name="RH (%)",
                 hovertemplate="<b>Rel. Humidity</b>: %{y:.0f}%<extra></extra>",
             ),
             row=2,
@@ -4114,7 +4235,7 @@ else:
                 fill="tozeroy",
                 fillcolor="rgba(2, 132, 199, 0.07)",
                 line=dict(color="#0284c7", width=1.8),
-                name="MOS Calibrated PoP (%)",
+                name="MOS PoP (%)",
                 hovertemplate="<b>MOS PoP</b>: %{y:.0f}%<extra></extra>",
             ),
             row=3,
@@ -4127,7 +4248,7 @@ else:
                 y=raw_pop_pct.round(0),
                 mode="lines",
                 line=dict(color="rgba(100, 116, 139, 0.65)", width=1.3, dash="dot"),
-                name="Raw NWS PoP (%)",
+                name="Raw PoP (%)",
                 hovertemplate="<b>Raw NWS PoP</b>: %{y:.0f}%<extra></extra>",
             ),
             row=3,
@@ -4140,7 +4261,7 @@ else:
                 y=mos_p90_rain_in,
                 mode="lines",
                 line=dict(color="rgba(225, 29, 72, 0.80)", width=1.6, dash="dash"),
-                name="MOS P90 Extreme Rate (in/hr)",
+                name="P90 Rain (in/hr)",
                 hovertemplate="<b>MOS P90 Rate</b>: %{y:.3f} in/hr<extra></extra>",
             ),
             row=3,
@@ -4157,7 +4278,7 @@ else:
                 x=combined_df["valid_local"],
                 y=raw_rain_plot,
                 width=int(2600000 * bar_scale),
-                name="Raw NWS QPF (in/hr)",
+                name="Raw QPF",
                 marker_color="rgba(37, 99, 235, 0.38)",
                 hovertemplate="<b>Raw NWS QPF</b>: %{y:.3f} in/hr<extra></extra>",
             ),
@@ -4170,7 +4291,7 @@ else:
                 x=combined_df["valid_local"],
                 y=mos_rain_plot,
                 width=int(1650000 * bar_scale),
-                name="MOS Calibrated QPF (in/hr)",
+                name="MOS QPF",
                 marker_color="rgba(2, 132, 199, 0.88)",
                 hovertemplate="<b>MOS QPF</b>: %{y:.3f} in/hr<extra></extra>",
             ),
@@ -4183,7 +4304,7 @@ else:
                 x=combined_df["valid_local"],
                 y=act_rain_plot,
                 width=int(1050000 * bar_scale),
-                name="Observed Tipping Bucket (in/hr)",
+                name="Obs Rain",
                 marker_color="#059669",
                 hovertemplate="<b>Observed Rain</b>: %{y:.3f} in/hr<extra></extra>",
             ),
@@ -4266,7 +4387,7 @@ else:
 
         fig.update_layout(
             height=960,
-            margin=dict(t=135, b=40, l=55, r=55),
+            margin=dict(t=105, b=40, l=55, r=55),
             hovermode="x unified",
             barmode="overlay",
             plot_bgcolor=PLOT_BG_RGBA,
@@ -4440,7 +4561,23 @@ else:
                 "Peak_Gust_MPH": "Peak Gust (mph)",
             }
         )
-        st.dataframe(display_daily, width="stretch", hide_index=True)
+        st.dataframe(
+            display_daily,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Date": st.column_config.TextColumn("Date", width="small"),
+                "MOS PoP (%)": st.column_config.NumberColumn("PoP %", width="small"),
+                "MOS QPF (in)": st.column_config.NumberColumn("MOS QPF", format="%.2f\"", width="small"),
+                "P90 QPF (in)": st.column_config.NumberColumn("P90 QPF", format="%.2f\"", width="small"),
+                "Raw QPF (in)": st.column_config.NumberColumn("Raw QPF", format="%.2f\"", width="small"),
+                "Min RH (%)": st.column_config.NumberColumn("Min RH", format="%d%%", width="small"),
+                "Peak Gust (mph)": st.column_config.NumberColumn("Gust", format="%.1f mph", width="small"),
+                "Canyon Meteorological & Hydrological Regime": st.column_config.TextColumn(
+                    "Canyon Regime & Hazards", width="large"
+                ),
+            },
+        )
 
     st.markdown("---")
 
@@ -4508,7 +4645,19 @@ else:
                 showlegend=False,
             )
             st.plotly_chart(fig_imp, width="stretch")
-            st.dataframe(imp_df, width="stretch", hide_index=True)
+            st.dataframe(
+                imp_df,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Feature Key": st.column_config.TextColumn("Feature Key", width="medium"),
+                    "Physical Predictor": st.column_config.TextColumn("Physical Predictor", width="medium"),
+                    "Thermal Importance (%)": st.column_config.NumberColumn("Thermal %", format="%.2f%%", width="small"),
+                    "Hydrological Importance (%)": st.column_config.NumberColumn("Hydro %", format="%.2f%%", width="small"),
+                    "Combined Share (%)": st.column_config.NumberColumn("Combined %", format="%.2f%%", width="small"),
+                    "Physical Mechanism": st.column_config.TextColumn("Physical Mechanism", width="large"),
+                },
+            )
         else:
             st.info("Insufficient verification rows to compute permutation feature importances.")
 
