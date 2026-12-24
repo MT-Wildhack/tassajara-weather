@@ -1102,24 +1102,18 @@ def render_emergency_ops_view(
         with col_hist:
             if hist_storms:
                 st.markdown("**Historical Storm Reference Anchors (`data/creek_landmarks.json`):**")
-                h_df = pd.DataFrame(hist_storms).rename(columns={
-                    "event": "Event", "rain_24h_in": "24h",
-                    "rain_72h_in": "72h", "stage_ft": "Stage", "note": "Notes",
-                })
-                if "Stage" in h_df.columns:
-                    h_df["Stage"] = h_df["Stage"].apply(lambda v: f"{v:.1f} ft" if pd.notna(v) else "—")
-                st.dataframe(
-                    h_df,
-                    width="stretch",
-                    hide_index=True,
-                    column_config={
-                        "Event": st.column_config.TextColumn("Event", width="medium"),
-                        "24h": st.column_config.NumberColumn("24h (in)", format="%.1f", width="small"),
-                        "72h": st.column_config.NumberColumn("72h (in)", format="%.1f", width="small"),
-                        "Stage": st.column_config.TextColumn("Peak", width="small"),
-                        "Notes": st.column_config.TextColumn("Notes", width="large"),
-                    },
-                )
+                md_lines = [
+                    "| Event | 24h | 72h | Peak | Notes |",
+                    "| :--- | :---: | :---: | :---: | :--- |",
+                ]
+                for hs in hist_storms:
+                    ev = str(hs.get("event") or "—")
+                    r24 = f"{float(hs['rain_24h_in']):.2f}\"" if hs.get("rain_24h_in") is not None else "—"
+                    r72 = f"{float(hs['rain_72h_in']):.2f}\"" if hs.get("rain_72h_in") is not None else "—"
+                    stg = f"{float(hs['stage_ft']):.1f} ft" if hs.get("stage_ft") is not None else "—"
+                    note = str(hs.get("note") or "").replace("|", "/")
+                    md_lines.append(f"| {ev} | {r24} | {r72} | {stg} | {note} |")
+                st.markdown("\n".join(md_lines))
 
         st.markdown(
             "**External Reference Links (When WAN Online — Not Scraped):** "
