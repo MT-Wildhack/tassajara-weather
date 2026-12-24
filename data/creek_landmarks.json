@@ -57,16 +57,16 @@
       "note": "Regional placeholder; Stone Office WeatherLink rain data missing (Jan 2023\u2013mid-2025); stage unmeasured."
     },
     {
+      "event": "Dec 2019 AR (2019-12-02)",
+      "rain_24h_in": 4.52,
+      "rain_72h_in": 7.03,
+      "stage_ft": null,
+      "note": "Stone Office WeatherLink archive (highest 24h & 72h in 2018\u20132026 record); stage unmeasured."
+    },
+    {
       "event": "Feb 2019 AR (2019-02-04)",
       "rain_24h_in": 3.07,
       "rain_72h_in": 6.13,
-      "stage_ft": null,
-      "note": "Stone Office WeatherLink archive (highest 72h total in 2018\u20132026 record); stage unmeasured."
-    },
-    {
-      "event": "Jan 2019 AR (2019-01-17)",
-      "rain_24h_in": 3.31,
-      "rain_72h_in": 5.97,
       "stage_ft": null,
       "note": "Stone Office WeatherLink archive; stage unmeasured."
     },
@@ -78,18 +78,18 @@
       "note": "Stone Office WeatherLink archive; stage unmeasured."
     },
     {
-      "event": "Feb 2026 AR (2026-02-18)",
-      "rain_24h_in": 2.98,
-      "rain_72h_in": 5.62,
-      "stage_ft": null,
-      "note": "Stone Office WeatherLink archive; stage unmeasured."
-    },
-    {
       "event": "Jan 2021 Post-Dolan AR",
       "rain_24h_in": 2.17,
       "rain_72h_in": 4.77,
       "stage_ft": null,
       "note": "Stone Office WeatherLink archive (2021-01-27 to 01-30); road slipouts & debris transport; stage unmeasured."
+    },
+    {
+      "event": "Nov 2026 AR (2026-11-19)",
+      "rain_24h_in": 4.17,
+      "rain_72h_in": 4.47,
+      "stage_ft": null,
+      "note": "Stone Office WeatherLink archive (2nd-highest 24h burst; 4.93\" Nov 16\u201319); stage unmeasured."
     }
   ],
   "storm_baselines": {
