@@ -62,6 +62,7 @@ def load_creek_and_ops_context(db_path: str, now_hour_utc: datetime) -> Dict[str
         "wytd_in": 0.0, "wytd_obs_hrs": 0, "state": {},
         "nws_alerts": [], "usgs_11151870": None, "cnrfc_ffg": None,
         "debris_anomaly": {"active": False},
+        "asrc1_72h_in": None, "asrc1_obs_hrs": 0, "asrc1_last_utc": None,
     }
     if LANDMARKS_PATH.exists():
         try:
@@ -121,6 +122,31 @@ def load_creek_and_ops_context(db_path: str, now_hour_utc: datetime) -> Dict[str
                 out["cnrfc_ffg"] = json.loads(st_map["cnrfc_ffg_json"]["text"])
             if st_map.get("creek_debris_dam_anomaly_json", {}).get("text"):
                 out["debris_anomaly"] = json.loads(st_map["creek_debris_dam_anomaly_json"]["text"])
+        except Exception:
+            pass
+
+        try:
+            tbls = [
+                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                if r[0] != "local_observations"
+            ]
+            for tbl in tbls:
+                cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()}
+                st_col = next((c for c in ("station_id", "stid", "station") if c in cols), None)
+                ts_col = next((c for c in ("valid_time_utc", "obs_time_utc", "timestamp_utc") if c in cols), None)
+                p_col = next((c for c in ("precip_1hr_mm", "precip_1h_mm", "precip_mm") if c in cols), None)
+                if not (st_col and ts_col and p_col):
+                    continue
+                row = conn.execute(
+                    f'SELECT SUM("{p_col}"), COUNT("{p_col}"), MAX("{ts_col}") '
+                    f'FROM "{tbl}" WHERE "{st_col}" = ? AND "{ts_col}" >= ?',
+                    ("ASRC1", cutoff_72h),
+                ).fetchone()
+                if row and int(row[1] or 0) > 0:
+                    out["asrc1_72h_in"] = round(float(row[0] or 0.0) / 25.4, 2)
+                    out["asrc1_obs_hrs"] = int(row[1] or 0)
+                    out["asrc1_last_utc"] = row[2]
+                    break
         except Exception:
             pass
     return out
@@ -194,6 +220,43 @@ def _damped_storm_p90_in(df_s: pd.DataFrame, hrs: int) -> float:
     return round(float(damped.sum()) / 25.4, 2)
 
 
+def _water_temp_metrics(gdf: pd.DataFrame, latest_ok: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Extracts latest PT100 water temp, 3-hour delta (for storm-dilution / exposure checks), and battery."""
+    res: Dict[str, Any] = {
+        "wt_c": None, "wt_f": None, "delta_3h_c": None, "delta_3h_f": None, "battery_v": None,
+    }
+    if latest_ok is not None:
+        if pd.notna(latest_ok.get("water_temp_c")):
+            wt_c = float(latest_ok["water_temp_c"])
+            res["wt_c"] = round(wt_c, 2)
+            res["wt_f"] = round(wt_c * 9.0 / 5.0 + 32.0, 1)
+        if pd.notna(latest_ok.get("battery_v")):
+            res["battery_v"] = round(float(latest_ok["battery_v"]), 2)
+    if gdf is None or gdf.empty or "water_temp_c" not in gdf.columns:
+        return res
+    wdf = gdf[gdf["water_temp_c"].notna()].copy()
+    if wdf.empty:
+        return res
+    wdf["_ts"] = pd.to_datetime(wdf["valid_time_utc"], utc=True, errors="coerce")
+    wdf = wdf.dropna(subset=["_ts"]).sort_values("_ts")
+    if wdf.empty:
+        return res
+    last_row = wdf.iloc[-1]
+    if res["wt_c"] is None:
+        wt_c = float(last_row["water_temp_c"])
+        res["wt_c"] = round(wt_c, 2)
+        res["wt_f"] = round(wt_c * 9.0 / 5.0 + 32.0, 1)
+    target_ts = last_row["_ts"] - pd.Timedelta(hours=3)
+    win = wdf[(wdf["_ts"] >= target_ts - pd.Timedelta(minutes=90)) & (wdf["_ts"] <= target_ts + pd.Timedelta(minutes=60))]
+    if not win.empty:
+        ref_idx = (win["_ts"] - target_ts).abs().idxmin()
+        ref_c = float(win.loc[ref_idx, "water_temp_c"])
+        dc = float(last_row["water_temp_c"]) - ref_c
+        res["delta_3h_c"] = round(dc, 2)
+        res["delta_3h_f"] = round(dc * 9.0 / 5.0, 1)
+    return res
+
+
 def render_everyday_creek_section(
     creek_bundle: Optional[Dict[str, Any]],
     hydro_bundle: Optional[Dict[str, Any]],
@@ -237,8 +300,13 @@ def render_everyday_creek_section(
     else:
         stage_ft = float(latest_ok.get("stream_stage_ft") or 0.0)
         rise_ft_hr = float(latest_ok.get("rate_of_rise_m_hr") or 0.0) * FT_PER_M
-        wtemp_c = latest_ok.get("water_temp_c")
-        wtemp_str = f"{(float(wtemp_c) * 9.0 / 5.0 + 32.0):.1f} °F ({float(wtemp_c):.1f} °C)" if pd.notna(wtemp_c) else "Awaiting PT100"
+        wt_info = _water_temp_metrics(gdf, latest_ok)
+        wtemp_str = f"{wt_info['wt_f']:.1f} °F ({wt_info['wt_c']:.1f} °C)" if wt_info["wt_c"] is not None else "Awaiting PT100"
+        wtemp_sub = (
+            f"3h change: {wt_info['delta_3h_f']:+.1f} °F ({wt_info['delta_3h_c']:+.1f} °C)"
+            if wt_info["delta_3h_c"] is not None
+            else "PT100 Probe (15-min)"
+        )
         c1, c2, c3 = st.columns(3)
         c1.metric(
             "Observed Creek Height", f"{stage_ft:.2f} ft", f"Trend: {rise_ft_hr:+.2f} ft/hr",
@@ -246,9 +314,9 @@ def render_everyday_creek_section(
             help="Observed water height at the Old Bathhouse Footbridge (15-min baseline; 5-min during rising water).",
         )
         c2.metric(
-            "Creek Water Temperature", wtemp_str, "PT100 Probe (15-min)",
+            "Creek Water Temperature", wtemp_str, wtemp_sub,
             delta_color="off",
-            help="Direct Tassajara Creek water temperature from the submerged PT100 probe at the Old Bathhouse Footbridge.",
+            help="Direct Tassajara Creek water temperature from the submerged PT100 probe at the Old Bathhouse Footbridge, with 3-hour change to track storm runoff pulses.",
         )
         c3.metric(
             "Stone Office Rain (Past 24h)", f"{rain_24_in:.2f} in", f"Oct 1 WYTD: {wytd_in:.2f} in",
@@ -665,6 +733,14 @@ def render_emergency_ops_view(
     else:
         a1_delta, a1_tone = f"Clearance to Low Chord: {clearance_ft:.1f} ft", "neutral"
 
+    wt_info = _water_temp_metrics((creek_bundle or {}).get("gauge_df", pd.DataFrame()), latest_ok)
+    if wt_info["wt_c"] is not None:
+        wt_d_str = f" ({wt_info['delta_3h_f']:+.1f} °F / 3h)" if wt_info["delta_3h_f"] is not None else ""
+        bat_str = f" · Battery {wt_info['battery_v']:.2f} V" if wt_info["battery_v"] is not None else ""
+        wt_help_line = f"  \n**Footbridge PT100:** {wt_info['wt_f']:.1f} °F ({wt_info['wt_c']:.1f} °C){wt_d_str}{bat_str}."
+    else:
+        wt_help_line = "  \n**Footbridge PT100 Water Temp:** Awaiting mount (sharp cold drops during rain signal cold headwater/snowmelt runoff; swings matching air temp flag an exposed probe)."
+
     with a1:
         with st.container(key=f"storm_tone_{a1_tone}_a1"):
             st.metric(
@@ -676,6 +752,7 @@ def render_emergency_ops_view(
                     f"Water height above creek datum at Old Bathhouse Footbridge "
                     f"({'awaiting mount & survey; ' if stage_ft is None else ''}15-min baseline; 5-min during rapid change).  \n"
                     f"Watch **clearance to low chord ({low_chord_ft:.1f} ft)** — floating logs and rootwads snag on bridge stringers well before water reaches the deck."
+                    f"{wt_help_line}"
                 ),
             )
 
@@ -869,9 +946,9 @@ def render_emergency_ops_view(
             or bool(dam_info.get("active"))
         )
         if creek_elevated:
-            fig1.add_shape(type="rect", xref="paper", x0=0, x1=1, yref="y", y0=5.0, y1=12.5,
+            fig1.add_shape(type="rect", xref="x domain", x0=0, x1=1, yref="y", y0=5.0, y1=12.5,
                            fillcolor="rgba(245, 158, 11, 0.07)", line_width=0, layer="below")
-            fig1.add_shape(type="rect", xref="paper", x0=0, x1=1, yref="y", y0=12.5, y1=stage_top,
+            fig1.add_shape(type="rect", xref="x domain", x0=0, x1=1, yref="y", y0=12.5, y1=stage_top,
                            fillcolor="rgba(239, 68, 68, 0.11)", line_width=0, layer="below")
 
         rain1_ceil = 1.0
@@ -922,20 +999,20 @@ def render_emergency_ops_view(
 
         # Shaded Snow/Ice Watch Band (5,039-5,850 ft) + Chews Summit dashed line strictly on y2
         caution_top = bl["chews_ft"] + bl["chews_buf_ft"]
-        fig2.add_shape(type="rect", xref="paper", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=caution_top,
+        fig2.add_shape(type="rect", xref="x domain", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=caution_top,
                        fillcolor="rgba(245, 158, 11, 0.11)", line_width=0, layer="below")
-        fig2.add_shape(type="line", xref="paper", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=bl["chews_ft"],
+        fig2.add_shape(type="line", xref="x domain", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=bl["chews_ft"],
                        line=dict(color="#f59e0b", width=1.5, dash="dash"))
-        fig2.add_annotation(xref="paper", x=0.01, yref="y2", y=bl["chews_ft"], xanchor="left", yanchor="bottom",
+        fig2.add_annotation(xref="x domain", x=0.015, yref="y2", y=bl["chews_ft"], xanchor="left", yanchor="bottom",
                             text=f"Chews Summit ({bl['chews_ft']:,.0f} ft) • +800 ft Watch",
                             showarrow=False, bgcolor="rgba(15, 23, 42, 0.86)",
                             bordercolor="rgba(245, 158, 11, 0.65)", borderwidth=1, borderpad=3,
                             font=dict(size=10, color="#fde68a"))
 
         # Heavy 1-hr rain benchmark (0.50 in/hr) on primary rain axis
-        fig2.add_shape(type="line", xref="paper", x0=0, x1=1, yref="y", y0=bl["i60_trig"], y1=bl["i60_trig"],
+        fig2.add_shape(type="line", xref="x domain", x0=0, x1=1, yref="y", y0=bl["i60_trig"], y1=bl["i60_trig"],
                        line=dict(color="rgba(248, 113, 113, 0.55)", width=1.1, dash="dot"))
-        fig2.add_annotation(xref="paper", x=0.99, yref="y", y=bl["i60_trig"], xanchor="right", yanchor="bottom",
+        fig2.add_annotation(xref="x domain", x=0.985, yref="y", y=bl["i60_trig"], xanchor="right", yanchor="bottom",
                             text=f"Heavy Band ({bl['i60_trig']:.2f}\"/hr)",
                             showarrow=False, bgcolor="rgba(15, 23, 42, 0.86)",
                             bordercolor="rgba(248, 113, 113, 0.60)", borderwidth=1, borderpad=3,
@@ -956,44 +1033,100 @@ def render_emergency_ops_view(
                            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))
         st.plotly_chart(fig2, width="stretch")
 
-    # --- Collapsible Regional Context & Historical Reference Strip ---
-    with st.expander("Regional Context: Downstream USGS 11151870, FFG Baselines, Water Temp & External Links", expanded=False):
-        r1, r2, r3 = st.columns(3)
+    # --- Collapsible Regional Basin Context & Historical Reference ---
+    with st.expander("Regional Basin Context & Historical Reference (USGS 11151870 & Storm Benchmarks)", expanded=False):
+        col_usgs, col_hist = st.columns([1.05, 1.95])
         usgs = (creek_bundle or {}).get("usgs_11151870") or {}
-        r1.metric(
-            "USGS 11151870 (Arroyo Seco Downstream)",
-            f"{usgs.get('stage_ft')} ft" if usgs.get("stage_ft") is not None else "Pending / Cached",
-            "Action 13 ft | Mod 15 ft | Rec 16.34 ft", delta_color="off",
-            help="Live downstream stage on Arroyo Seco near Greenfield (larger basin, lags Tassajara Creek).  \n**13 ft** Action • **15 ft** Moderate • **16.34 ft** Record.",
-        )
-        ffg_lbl = f"{ffg_1h:.2f}\" / {ffg_3h:.2f}\" / {ffg_6h:.2f}\""
-        ffg_sub = f"Live CNRFC Cache ({str(ffg.get('fetched_utc',''))[:10]})" if ffg_live else "Fallback Baseline (Santa Lucia)"
-        r2.metric(
-            "Flash Flood Guidance (1h / 3h / 6h)", ffg_lbl, ffg_sub, delta_color="off",
-            help="1h, 3h, and 6h rainfall needed to initiate small-stream flash flooding. Uses live CNRFC cache when available; falls back to documented Santa Lucia static baselines offline or when no bulletin is active.",
-        )
-        wt_c = latest_ok.get("water_temp_c") if latest_ok else None
-        r3.metric(
-            "Footbridge PT100 Water Temp",
-            f"{float(wt_c):.1f} °C ({float(wt_c)*9/5+32:.1f} °F)" if pd.notna(wt_c) else "Awaiting PT100",
-            f"Battery: {latest_ok.get('battery_v')} V" if latest_ok and latest_ok.get("battery_v") else "15-min LoRaWAN",
-            delta_color="off",
-            help="Direct creek water temperature and battery voltage (replace below **3.15 V**). Sudden cold drops during storms can signal snowmelt or high-elevation headwater runoff arriving at the canyon floor.",
-        )
-        if hist_storms:
-            st.markdown("**Historical Storm Reference Anchors (`data/creek_landmarks.json`):**")
-            h_df = pd.DataFrame(hist_storms).rename(columns={
-                "event": "Historical Event", "rain_24h_in": "24h Rain (in)",
-                "rain_72h_in": "72h Rain (in)", "stage_ft": "Peak Stage (ft)", "note": "Reference Notes",
-            })
-            if "Peak Stage (ft)" in h_df.columns:
-                h_df["Peak Stage (ft)"] = h_df["Peak Stage (ft)"].apply(lambda v: f"{v:.1f}" if pd.notna(v) else "—")
-            st.dataframe(h_df, width="stretch", hide_index=True)
+        u_stage = usgs.get("stage_ft")
+        u_cfs = usgs.get("discharge_cfs")
+        u_d3 = usgs.get("stage_delta_3h_ft")
+        u_pk = usgs.get("stage_peak_72h_ft")
+        u_pk_utc = usgs.get("stage_peak_72h_utc")
+        u_obs = usgs.get("observed_utc")
+        asrc_72h = (creek_bundle or {}).get("asrc1_72h_in")
+        asrc_hrs = int((creek_bundle or {}).get("asrc1_obs_hrs") or 0)
+        asrc_last = (creek_bundle or {}).get("asrc1_last_utc")
+
+        u_obs_str = ""
+        if u_obs:
+            try:
+                u_obs_str = f" (observed {pd.to_datetime(u_obs, utc=True).tz_convert(LOCAL_TZ).strftime('%H:%M %Z')})"
+            except Exception:
+                u_obs_str = ""
+
+        pk_line = ""
+        if u_pk is not None:
+            pk_when = ""
+            if u_pk_utc:
+                try:
+                    dt_pk = pd.to_datetime(u_pk_utc, utc=True).tz_convert(LOCAL_TZ)
+                    pk_when = f" ({dt_pk.strftime('%a')} {int(dt_pk.strftime('%I'))} {dt_pk.strftime('%p')})"
+                except Exception:
+                    pk_when = ""
+            pk_line = f"  \n**72h Peak Stage:** {float(u_pk):.2f} ft{pk_when}."
+
+        asrc_line = ""
+        if asrc_72h is not None:
+            a_when = ""
+            if asrc_last:
+                try:
+                    a_when = f", last {pd.to_datetime(asrc_last, utc=True).tz_convert(LOCAL_TZ).strftime('%H:%M %Z')}"
+                except Exception:
+                    a_when = ""
+            asrc_line = f"  \n**Arroyo Seco RAWS (`ASRC1`, 268 m) 72h Rain:** {float(asrc_72h):.2f}\" ({asrc_hrs}h obs{a_when})."
+
+        sub_parts: List[str] = []
+        if u_cfs is not None:
+            sub_parts.append(f"{float(u_cfs):,.0f} CFS")
+        if u_d3 is not None:
+            sub_parts.append(f"3h {float(u_d3):+.2f} ft")
+        if asrc_72h is not None:
+            win_lbl = f"{asrc_hrs}h" if asrc_hrs < 60 else "72h"
+            sub_parts.append(f"ASRC1 {win_lbl} {float(asrc_72h):.2f}\"")
+        u_sub = " · ".join(sub_parts) if sub_parts else "Awaiting next hourly USGS refresh"
+
+        with col_usgs:
+            st.metric(
+                "Arroyo Seco Canyon (USGS 11151870)",
+                f"{float(u_stage):.2f} ft" if u_stage is not None else "Pending / Cached",
+                u_sub,
+                delta_color="off",
+                help=(
+                    f"Closest active continuous USGS gage — located in Arroyo Seco Canyon just below the Tassajara Creek confluence "
+                    f"(~810 ft MSL, ~113 sq mi; USGS name \"near Greenfield\"){u_obs_str}. "
+                    f"Lags Tassajara Creek peaks and serves as a broader Santa Lucia / Arroyo Seco Rd basin check."
+                    f"{pk_line}{asrc_line}"
+                ),
+            )
+
+        with col_hist:
+            if hist_storms:
+                st.markdown("**Historical Storm Reference Anchors (`data/creek_landmarks.json`):**")
+                h_df = pd.DataFrame(hist_storms).rename(columns={
+                    "event": "Event", "rain_24h_in": "24h",
+                    "rain_72h_in": "72h", "stage_ft": "Stage", "note": "Notes",
+                })
+                if "Stage" in h_df.columns:
+                    h_df["Stage"] = h_df["Stage"].apply(lambda v: f"{v:.1f} ft" if pd.notna(v) else "—")
+                st.dataframe(
+                    h_df,
+                    width="stretch",
+                    hide_index=True,
+                    column_config={
+                        "Event": st.column_config.TextColumn("Event", width="medium"),
+                        "24h": st.column_config.NumberColumn("24h (in)", format="%.1f", width="small"),
+                        "72h": st.column_config.NumberColumn("72h (in)", format="%.1f", width="small"),
+                        "Stage": st.column_config.TextColumn("Peak", width="small"),
+                        "Notes": st.column_config.TextColumn("Notes", width="large"),
+                    },
+                )
+
         st.markdown(
             "**External Reference Links (When WAN Online — Not Scraped):** "
             "[NWS Monterey (MTR) Point Forecast](https://forecast.weather.gov/MapClick.php?lat=36.2337&lon=-121.5501) &bull; "
             "[CW3E Atmospheric River Scale](https://cw3e.ucsd.edu/arscale/) &bull; "
-            "[USGS 11151870 Arroyo Seco Hydrograph](https://waterdata.usgs.gov/monitoring-location/11151870/) &bull; "
+            "[CNRFC River & Flash Flood Guidance](https://www.cnrfc.noaa.gov/) &bull; "
+            "[USGS 11151870 Hydrograph](https://waterdata.usgs.gov/monitoring-location/11151870/) &bull; "
             "[NOAA Arroyo Seco nr Greenfield (11151870)](https://water.noaa.gov/gauges/11151870) &bull; "
             "[CNRFC Arroyo Seco Forecast (SOLC1)](https://www.cnrfc.noaa.gov/graphicalRVF.php?id=SOLC1)"
         )
