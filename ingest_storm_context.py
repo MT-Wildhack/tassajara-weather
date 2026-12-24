@@ -101,7 +101,7 @@ def fetch_cnrfc_ffg_if_stale(conn: sqlite3.Connection) -> Optional[Dict[str, Any
         r_list.raise_for_status()
         graph = (r_list.json() or {}).get("@graph") or []
         if not graph or not graph[0].get("@id"):
-            return {"status": "NoData", "ffg_1h_in": None, "ffg_3h_in": None, "ffg_6h_in": None, "fetched_utc": now_dt.isoformat()}
+            raise RuntimeError("No active MTR FFG text bulletin")
         r_prod = requests.get(graph[0]["@id"], headers=NWS_HEADERS, timeout=10)
         r_prod.raise_for_status()
         text = str((r_prod.json() or {}).get("productText") or "")
@@ -114,7 +114,7 @@ def fetch_cnrfc_ffg_if_stale(conn: sqlite3.Connection) -> Optional[Dict[str, Any
                     ffg_1h, ffg_3h, ffg_6h = float(nums[0]), float(nums[1]), float(nums[2])
                     break
         if ffg_1h is None and ffg_3h is None and ffg_6h is None:
-            return {"status": "NoData", "ffg_1h_in": None, "ffg_3h_in": None, "ffg_6h_in": None, "fetched_utc": now_dt.isoformat()}
+            raise RuntimeError("No Monterey FFG line matched in MTR bulletin")
         return {"status": "OK", "ffg_1h_in": ffg_1h, "ffg_3h_in": ffg_3h, "ffg_6h_in": ffg_6h, "fetched_utc": now_dt.isoformat()}
     except Exception as exc:
         logger.info(f"CNRFC FFG daily fetch unavailable/NoData ({exc}); preserving prior cache.")

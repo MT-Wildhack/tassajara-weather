@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Read-only creek telemetry loader, Everyday Creek chart, Storm Watch view, and Scientific calibration panel."""
+"""Read-only creek telemetry loader, Everyday Creek chart, Storm Watch triage board, and Scientific calibration panel."""
 
 import json
+import math
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -14,12 +15,21 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 LOCAL_TZ = "America/Los_Angeles"
-CHEWS_ELEV_FT = 5039.0
-SLIDE_SEASON_MARK_IN = 10.0
 FT_PER_M = 3.28084
+STORM_P90_DAMPING = 0.35
 LANDMARKS_PATH = Path("data/creek_landmarks.json")
 PLOT_BG_RGBA = "rgba(148, 163, 184, 0.08)"
-GRID_RGBA = "rgba(148, 163, 184, 0.25)"
+GRID_RGBA = "rgba(148, 163, 184, 0.22)"
+
+TONE_STYLES: Dict[str, Tuple[str, str, str]] = {
+    "green":  ("rgba(16, 185, 129, 0.14)", "rgba(16, 185, 129, 0.55)", "#10b981"),
+    "amber":  ("rgba(245, 158, 11, 0.16)", "rgba(245, 158, 11, 0.65)", "#d97706"),
+    "orange": ("rgba(249, 115, 22, 0.18)", "rgba(249, 115, 22, 0.72)", "#ea580c"),
+    "red":    ("rgba(239, 68, 68, 0.20)",  "rgba(239, 68, 68, 0.78)",  "#ef4444"),
+    "purple": ("rgba(168, 85, 247, 0.20)", "rgba(168, 85, 247, 0.78)", "#a855f7"),
+    "blue":   ("rgba(14, 165, 233, 0.14)", "rgba(14, 165, 233, 0.50)", "#0ea5e9"),
+    "slate":  ("rgba(148, 163, 184, 0.12)", "rgba(148, 163, 184, 0.40)", "#64748b"),
+}
 
 
 def _ro_conn(db_path: str) -> sqlite3.Connection:
@@ -30,6 +40,20 @@ def _oct1_wytd_start_utc(now_utc: datetime) -> str:
     loc = now_utc.astimezone(ZoneInfo(LOCAL_TZ))
     wy_year = loc.year if loc.month >= 10 else loc.year - 1
     return datetime(wy_year, 10, 1, 0, 0, 0, tzinfo=ZoneInfo(LOCAL_TZ)).astimezone(timezone.utc).isoformat()
+
+
+def _baselines(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    b = cfg.get("storm_baselines") or {}
+    return {
+        "ffg_1h": float(b.get("ffg_baseline_1h_in", 1.00)),
+        "ffg_3h": float(b.get("ffg_baseline_3h_in", 1.80)),
+        "ffg_6h": float(b.get("ffg_baseline_6h_in", 2.50)),
+        "i15_trig": float(b.get("i15_debris_trigger_in", 0.25)),
+        "i60_trig": float(b.get("i60_rapid_rise_in", 0.50)),
+        "chews_ft": float(b.get("chews_summit_ft", 5039.0)),
+        "chews_buf_ft": float(b.get("chews_caution_buffer_ft", 811.0)),
+        "slide_in": float(b.get("wytd_slide_mark_in", 10.0)),
+    }
 
 
 def load_creek_and_ops_context(db_path: str, now_hour_utc: datetime) -> Dict[str, Any]:
@@ -111,6 +135,65 @@ def _age_minutes(iso_ts: Optional[str], now_utc: datetime) -> Optional[float]:
         return None
 
 
+def _age_tone(age_min: Optional[float], pending: bool = False, green_max: float = 15.0, amber_max: float = 45.0) -> str:
+    if pending:
+        return "slate"
+    if age_min is None or age_min > amber_max:
+        return "red"
+    if age_min > green_max:
+        return "amber"
+    return "green"
+
+
+def _pill_html(label: str, tone: str, title: str = "") -> str:
+    bg, border, txt = TONE_STYLES.get(tone, TONE_STYLES["slate"])
+    dot = f'<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:{txt};margin-right:6px;"></span>'
+    t_attr = f' title="{title}"' if title else ""
+    return (
+        f'<span{t_attr} style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;'
+        f'background:{bg};border:1px solid {border};color:{txt};font-size:0.78rem;font-weight:600;">'
+        f'{dot}{label}</span>'
+    )
+
+
+def _badge_html(text: str, tone: str) -> str:
+    bg, border, txt = TONE_STYLES.get(tone, TONE_STYLES["slate"])
+    return (
+        f'<div style="margin-top:6px;margin-bottom:2px;padding:4px 8px;border-radius:6px;'
+        f'background:{bg};border:1px solid {border};color:{txt};font-size:0.74rem;font-weight:600;line-height:1.3;">'
+        f'{text}</div>'
+    )
+
+
+def _bar_html(pct: float, tone: str, left_lbl: str, right_lbl: str) -> str:
+    _, _, fill = TONE_STYLES.get(tone, TONE_STYLES["blue"])
+    clamped = max(0.0, min(100.0, pct))
+    return (
+        f'<div style="margin-top:6px;margin-bottom:2px;">'
+        f'<div style="display:flex;justify-content:space-between;font-size:0.71rem;opacity:0.85;margin-bottom:3px;">'
+        f'<span>{left_lbl}</span><span>{right_lbl}</span></div>'
+        f'<div style="width:100%;height:6px;background:rgba(148,163,184,0.24);border-radius:4px;overflow:hidden;">'
+        f'<div style="width:{clamped:.1f}%;height:100%;background:{fill};border-radius:4px;"></div></div></div>'
+    )
+
+
+def _sum_in(df_s: pd.DataFrame, col: str, hrs: int) -> float:
+    if df_s.empty or col not in df_s.columns:
+        return 0.0
+    return round(float(pd.to_numeric(df_s.head(hrs)[col], errors="coerce").fillna(0.0).sum()) / 25.4, 2)
+
+
+def _damped_storm_p90_in(df_s: pd.DataFrame, hrs: int) -> float:
+    """Multi-hour storm-scale P90 matching hydro_risk_engine.py damping (0.35 excess weight)."""
+    if df_s.empty or "mos_qpf_mm" not in df_s.columns:
+        return 0.0
+    sub = df_s.head(hrs)
+    exp = pd.to_numeric(sub["mos_qpf_mm"], errors="coerce").fillna(0.0)
+    p90 = pd.to_numeric(sub.get("mos_qpf_p90_mm", exp), errors="coerce").fillna(exp)
+    damped = exp + STORM_P90_DAMPING * (p90 - exp).clip(lower=0.0)
+    return round(float(damped.sum()) / 25.4, 2)
+
+
 def render_everyday_creek_section(
     creek_bundle: Optional[Dict[str, Any]],
     hydro_bundle: Optional[Dict[str, Any]],
@@ -120,6 +203,7 @@ def render_everyday_creek_section(
     """View 1 (Everyday): Creek Height & Water Temperature cards + 72-hour graphic."""
     st.subheader("Tassajara Creek Height & Water Temperature (Past 72 Hours)")
     cb = creek_bundle or {}
+    bl = _baselines(cb.get("landmarks_cfg") or {})
     latest_ok = cb.get("latest_ok")
     gdf = cb.get("gauge_df", pd.DataFrame())
     landmarks = (cb.get("landmarks_cfg") or {}).get("landmarks", [])
@@ -131,24 +215,24 @@ def render_everyday_creek_section(
     if latest_ok is None:
         soil_lbl = (
             "Dry Canyon Soil" if api_in < 1.0
-            else ("Damp / Wetting Soil" if api_in < 2.0
-                  else ("Saturated Soil — Quick Creek Response" if api_in >= 3.5 else "Moist Soil"))
+            else ("Priming / Damp Soil" if api_in < 2.0
+                  else ("Saturated Soil — Quick Creek Response" if api_in >= 3.5 else "Wet Canyon Soil"))
         )
         c1, c2, c3 = st.columns(3)
         c1.metric(
             "Creek Height (Footbridge)", "Pre-Commissioning", "Awaiting Old Bathhouse mount",
             delta_color="off",
-            help="Live creek water level measured by the 60 GHz non-contact radar mounted on the Old Bathhouse Footbridge (updates every 15 min; every 5 min during storms).",
+            help="Live creek water level measured by the 60 GHz non-contact radar on the Old Bathhouse Footbridge (updates every 15 min; 5 min during storms).",
         )
         c2.metric(
             "Catchment Soil Condition", soil_lbl, f"Past 24h Stone Office Rain: {rain_24_in:.2f} in",
             delta_color="off",
-            help="Plain-language summary of how wet the surrounding canyon hillsides are based on the past 30 days of rainfall.",
+            help="Plain-language summary of canyon hillside wetness based on the past 30 days of rainfall.",
         )
         c3.metric(
-            "Water-Year Rain (Since Oct 1)", f"{wytd_in:.2f} in", f"Slide-season mark: {SLIDE_SEASON_MARK_IN:.0f} in",
+            "Water-Year Rain (Since Oct 1)", f"{wytd_in:.2f} in", f"Slide-season mark: {bl['slide_in']:.0f} in",
             delta_color="off",
-            help="Total rainfall measured at the Stone Office since October 1. In the Santa Lucia Mountains, ~10 inches typically primes hillsides for winter slides and faster creek response.",
+            help="Cumulative Stone Office rain since Oct 1. In the Santa Lucia Mountains, ~10 in typically primes hillsides for winter slides and faster creek response.",
         )
     else:
         stage_ft = float(latest_ok.get("stream_stage_ft") or 0.0)
@@ -169,10 +253,9 @@ def render_everyday_creek_section(
         c3.metric(
             "Stone Office Rain (Past 24h)", f"{rain_24_in:.2f} in", f"Oct 1 WYTD: {wytd_in:.2f} in",
             delta_color="off",
-            help="Rolling 24-hour rainfall at the Stone Office alongside cumulative Water-Year rainfall since October 1.",
+            help="Rolling 24-hour Stone Office rainfall alongside cumulative Water-Year rainfall since October 1.",
         )
 
-    # Always render a clean 72-hour chart (shows live Stage + Water Temp once online, or 72h rain + awaiting frame pre-commissioning)
     ok_df = gdf[(gdf["qc_flag"] == "OK") & gdf["stream_stage_ft"].notna()].copy() if not gdf.empty else pd.DataFrame()
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     if not ok_df.empty:
@@ -205,7 +288,7 @@ def render_everyday_creek_section(
                     secondary_y=False,
                 )
         fig.update_yaxes(title_text="Creek Height (ft)", range=[0, y_top], gridcolor=GRID_RGBA, secondary_y=False)
-        fig.update_yaxes(title_text="Water Temp (°F)", showgrid=False, secondary_y=True)
+        fig.update_yaxes(title_text="Water Temp (°F)", tickmode="auto", showgrid=False, secondary_y=True)
     else:
         t_end = pd.Timestamp(now_hour_utc).tz_convert(LOCAL_TZ)
         t_start = t_end - pd.Timedelta(hours=72)
@@ -214,25 +297,28 @@ def render_everyday_creek_section(
                        showlegend=False, hoverinfo="skip"),
             secondary_y=False,
         )
+        rain_ceil = 1.0
         if obs_df is not None and not obs_df.empty:
             o72 = obs_df.head(72).copy()
             o72["loc"] = pd.to_datetime(o72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
             o72["r_in"] = pd.to_numeric(o72["precip_1hr_mm"], errors="coerce").fillna(0.0) / 25.4
-            max_r = max(0.15, float(o72["r_in"].max()) * 1.35)
+            rain_ceil = max(1.0, math.ceil(float(o72["r_in"].max()) * 1.25 * 4.0) / 4.0)
             fig.add_trace(
                 go.Bar(x=o72["loc"], y=o72["r_in"], name="Stone Office Rain (in/hr)",
                        marker_color="rgba(16, 185, 129, 0.55)"),
                 secondary_y=True,
             )
-        else:
-            max_r = 0.15
         fig.add_annotation(
             x=t_start + pd.Timedelta(hours=36), y=3.0,
             text="Awaiting Old Bathhouse Footbridge radar & water temp sensors (past 72h local rain shown)",
             showarrow=False, font=dict(size=12, color="#94a3b8"),
         )
         fig.update_yaxes(title_text="Creek Height (ft)", range=[0, 6], gridcolor=GRID_RGBA, secondary_y=False)
-        fig.update_yaxes(title_text="Local Rain (in/hr)", range=[0, max_r], showgrid=False, secondary_y=True)
+        fig.update_yaxes(
+            title_text="Local Rain (in/hr)", range=[0, rain_ceil],
+            tickmode="linear", tick0=0.0, dtick=0.25 if rain_ceil <= 1.5 else 0.5,
+            showgrid=False, secondary_y=True,
+        )
 
     fig.update_layout(
         height=310, margin=dict(t=32, b=35, l=48, r=48), hovermode="x unified",
@@ -240,6 +326,143 @@ def render_everyday_creek_section(
         legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0),
     )
     st.plotly_chart(fig, width="stretch")
+
+
+def _fmt_wet_window(t0_utc: Any, t1_utc: Any) -> Tuple[str, str]:
+    """Formats forecast rain start and window in plain 12-hour AM/PM local time."""
+    d0 = pd.to_datetime(t0_utc, utc=True).tz_convert(LOCAL_TZ)
+    d1 = pd.to_datetime(t1_utc, utc=True).tz_convert(LOCAL_TZ)
+    start_str = f"{d0.strftime('%a')} {int(d0.strftime('%I'))} {d0.strftime('%p')}"
+    if d0.date() == d1.date():
+        end_str = f"{int(d1.strftime('%I'))} {d1.strftime('%p')}"
+    else:
+        end_str = f"{d1.strftime('%a')} {int(d1.strftime('%I'))} {d1.strftime('%p')}"
+    return start_str, f"{start_str}–{end_str}"
+
+
+def _compute_situation_summary(
+    hydro_summary: Dict[str, Any],
+    latest_ok: Optional[Dict[str, Any]],
+    landmarks: List[Dict[str, Any]],
+    dam_info: Dict[str, Any],
+    i15_in: float,
+    max_1h_in: float,
+    ffg_1h: float,
+    bl: Dict[str, Any],
+    wytd_in: float,
+    exp24: float,
+    exp72: float,
+    p90_72_storm: float,
+    fzl_min_ft: Optional[float],
+    wet_window: str,
+    wet_start: Optional[str],
+) -> Dict[str, Any]:
+    """Builds a unified status banner matching Everyday/Scientific tiers, column order, and plain-English phrasing."""
+    alert = str(hydro_summary.get("alert_code") or "GREEN").upper()
+    api_in = float(hydro_summary.get("api_in") or 0.0)
+    stage_ft = float(latest_ok["stream_stage_ft"]) if latest_ok and pd.notna(latest_ok.get("stream_stage_ft")) else None
+    low_chord_ft = next((float(lm["stage_ft"]) for lm in landmarks if lm.get("id") == "bridge_low_chord"), 12.5)
+    clearance_ft = (low_chord_ft - stage_ft) if stage_ft is not None else None
+
+    # --- Column 1: Tassajara Road (14-mi Unpaved) ---
+    if alert == "RED":
+        road_now = {"tone": "red", "status": "Washout / Slide Risk", "text": "Active high-runoff storm on saturated slopes; expect rockfall, mudslides, or impassable grades."}
+    elif alert == "ORANGE":
+        road_now = {"tone": "orange", "status": "High Caution", "text": "Wet, primed slopes and clay grade with elevated rockfall and slipout potential."}
+    elif alert == "YELLOW" or api_in >= 2.0:
+        road_now = {"tone": "amber", "status": "Caution — Wet", "text": "Damp to slick unpaved clay sections; standard 4WD/AWD mountain precautions apply."}
+    else:
+        road_now = {"tone": "green", "status": "Open / Dry to Damp", "text": "Passable unpaved grade; standard high-clearance / AWD mountain precautions apply."}
+
+    # --- Column 2: Tassajara Creek & Bridges ---
+    if dam_info.get("active"):
+        creek_now = {
+            "tone": "purple", "status": "Debris-Dam Drop",
+            "text": "Sudden stage drop during active rain; check upstream for a woody debris jam from high ground.",
+        }
+    elif alert == "RED" or max_1h_in >= ffg_1h or (clearance_ft is not None and clearance_ft <= 0):
+        creek_now = {
+            "tone": "red", "status": "Critical",
+            "text": "Flash-flood or footbridge low-chord conditions; stay clear of creek banks and bridges.",
+        }
+    elif alert == "ORANGE" or i15_in >= bl["i15_trig"] or max_1h_in >= bl["i60_trig"] or (clearance_ft is not None and clearance_ft <= 2.5):
+        creek_now = {
+            "tone": "orange", "status": "High Flow",
+            "text": "Intense rain or high water with debris risk; expect rapid rise over the next 1–6 hours.",
+        }
+    elif alert == "YELLOW" or max_1h_in >= 0.25 or (stage_ft is not None and stage_ft >= 5.0):
+        creek_now = {
+            "tone": "amber", "status": "Elevated",
+            "text": "Active rain wetting the watershed; monitor creek levels as upper-ridge runoff arrives.",
+        }
+    else:
+        c_txt = (
+            "Steady low flow; footbridges clear and well above water line."
+            if stage_ft is not None
+            else ("No active storm runoff; dry through 3 days." if not wet_start else f"No active storm runoff; next rain begins {wet_start}.")
+        )
+        creek_now = {"tone": "green", "status": "Normal", "text": c_txt}
+
+    # --- Column 3: Incoming 72h Outlook ---
+    proj_exp = round(wytd_in + exp72, 2)
+    proj_p90 = round(wytd_in + p90_72_storm, 2)
+    caution_top = bl["chews_ft"] + bl["chews_buf_ft"]
+    fzl_below = fzl_min_ft is not None and fzl_min_ft <= bl["chews_ft"]
+    fzl_near = fzl_min_ft is not None and bl["chews_ft"] < fzl_min_ft <= caution_top
+
+    impacts: List[str] = []
+    if fzl_below and exp72 >= 0.10:
+        impacts.append("snow and ice likely on Chews Ridge grade")
+    elif fzl_near and exp72 >= 0.05:
+        impacts.append("possible wet snow or ice near Chews Summit")
+
+    if wytd_in >= bl["slide_in"] and exp72 >= 0.50:
+        impacts.append("seasonally primed hillsides with slide and rockfall risk")
+    elif proj_exp >= bl["slide_in"]:
+        impacts.append("rain primes hillsides for winter slides and slick clay grades")
+    elif proj_p90 >= bl["slide_in"]:
+        impacts.append("slide-primed hillsides if heavier rain bands stall")
+    elif exp72 >= 1.0 or api_in >= 2.0:
+        impacts.append("slick, muddy clay grades")
+    elif p90_72_storm >= 2.0:
+        impacts.append("slick grades possible if heavier bands stall")
+
+    if (fzl_below and exp72 >= 0.50) or (wytd_in >= bl["slide_in"] and exp24 >= 2.25):
+        out_tone, out_status = "red", "Severe Storm Risk"
+    elif (fzl_below and exp72 >= 0.10) or (proj_exp >= bl["slide_in"] and exp72 >= 1.50) or exp24 >= 2.25:
+        out_tone, out_status = "orange", "High Slide / Snow Risk"
+    elif (fzl_near and exp72 >= 0.05) or proj_p90 >= bl["slide_in"] or exp72 >= 1.0 or p90_72_storm >= 2.0:
+        out_tone, out_status = "amber", "Caution"
+    else:
+        out_tone, out_status = "green", "Quiet"
+
+    if impacts:
+        out_txt = f"Rain {wet_window}; {' and '.join(impacts[:2])}." if wet_start else f"{' and '.join(impacts[:2]).capitalize()}."
+    else:
+        out_txt = "Dry through 3 days; no road or creek hazards forecast." if not wet_start else f"Light rain {wet_window}; no major hazards expected."
+
+    outlook_72h = {"tone": out_tone, "status": out_status, "text": out_txt}
+
+    # --- Overall Banner Tier (identical wording pattern to Everyday & Scientific) ---
+    if dam_info.get("active"):
+        tier_tone, tier_label = "purple", "DEBRIS-DAM ANOMALY (PURPLE): Sudden Creek Drop During Active Rain"
+    elif alert == "RED" or creek_now["tone"] == "red":
+        tier_tone, tier_label = "red", "TIER 3 (RED): High-Impact Flood & Road Washout Hazard"
+    elif alert == "ORANGE" or creek_now["tone"] == "orange":
+        tier_tone, tier_label = "orange", "TIER 2 (ORANGE): Elevated Flood & Road Slide Risk"
+    elif alert == "YELLOW" or creek_now["tone"] == "amber":
+        tier_tone, tier_label = "amber", "TIER 1 (YELLOW): Advisory — Wetting Watershed & Slick Road"
+    else:
+        tier_tone = "green"
+        tier_label = "TIER 0 (GREEN): Normal — Creek Stable & Road Passable"
+
+    return {
+        "tier_tone": tier_tone,
+        "tier_label": tier_label,
+        "road_now": road_now,
+        "creek_now": creek_now,
+        "outlook_72h": outlook_72h,
+    }
 
 
 def render_emergency_ops_view(
@@ -250,114 +473,21 @@ def render_emergency_ops_view(
     creek_bundle: Dict[str, Any],
     now_utc: datetime,
 ) -> None:
-    """View 2 (Storm Watch / ?view=ops): Factual Creek & Road Conditions Board."""
-    st.markdown(
-        '<div style="border-bottom:1px solid rgba(148,163,184,0.35);padding-bottom:6px;margin-bottom:10px;">'
-        '<h2 style="margin:0;">Tassajara Storm Watch — Creek &amp; Road Conditions</h2>'
-        '<div class="tzmc-muted" style="font-size:0.82rem;">Real-time hydrological &amp; storm telemetry &bull; '
-        f'Updated {now_utc.astimezone(ZoneInfo(LOCAL_TZ)).strftime("%Y-%m-%d %H:%M %Z")}</div></div>',
-        unsafe_allow_html=True,
-    )
-
-    state = creek_bundle.get("state") or {}
-    latest_ok = creek_bundle.get("latest_ok")
-    cfg = creek_bundle.get("landmarks_cfg") or {}
+    """View 2 (Storm Watch / ?view=storm): 3-Second Triage & Hydrological Situation Board."""
+    state = (creek_bundle or {}).get("state") or {}
+    latest_ok = (creek_bundle or {}).get("latest_ok")
+    cfg = (creek_bundle or {}).get("landmarks_cfg") or {}
+    bl = _baselines(cfg)
     landmarks = cfg.get("landmarks") or []
     hist_storms = cfg.get("historical_storms") or []
     s = (hydro_bundle or {}).get("summary") or {}
+    dam_info = (creek_bundle or {}).get("debris_anomaly") or {}
 
-    radar_ts = (state.get("creek_radar_last_utc") or {}).get("text") or (latest_ok.get("valid_time_utc") if latest_ok else None)
-    radar_age = _age_minutes(radar_ts, now_utc)
-    if radar_age is None:
-        radar_pill = "Creek Radar: Not Yet Reporting"
-    elif radar_age > 30.0:
-        radar_pill = f"Creek Radar: Stale ({radar_age:.0f}m since last uplink)"
-    else:
-        radar_pill = f"Creek Radar: Live ({radar_age:.0f}m ago)"
-
-    wx_src = (state.get("stone_office_telemetry_source") or {}).get("text") or "WL_CLOUD"
-    wx_lbl = "Local LAN (6555)" if "LAN" in wx_src else "Cloud API"
-    obs_age = _age_minutes(str(obs_df.iloc[0]["valid_time_utc"]) if not obs_df.empty else None, now_utc)
-    wx_pill = f"Stone Office WX: {wx_lbl}" + (f" ({obs_age:.0f}m)" if obs_age is not None else "")
-    ch_on = bool(ref_dict.get("CHWC1", {}).get("online"))
-    vt_on = bool(ref_dict.get("VTCC1", {}).get("online"))
-    crest_pill = f"Crest Gauges: CHWC1 {'Live' if ch_on else 'Stale'} / VTCC1 {'Live' if vt_on else 'Stale'}"
-    fc_mode = (state.get("forecast_fetch_mode") or {}).get("text") or "LIVE"
-    fc_pill = f"Forecasts: {'Offline Cache' if fc_mode == 'OFFLINE_CACHE' else 'Live NWP/MOS'}"
-
-    st.markdown(
-        '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">'
-        + "".join(f'<span class="tzmc-pill">{p}</span>' for p in (radar_pill, wx_pill, crest_pill, fc_pill))
-        + "</div>",
-        unsafe_allow_html=True,
-    )
-    if radar_age is not None and radar_age > 30.0:
-        st.info(f"Telemetry notice: No creek radar uplink received in {radar_age:.0f} minutes (>30 min threshold).")
-
-    nws_alerts = creek_bundle.get("nws_alerts") or []
-    if nws_alerts:
-        for al in nws_alerts:
-            st.warning(f"**Official NWS Monterey (`MTR`) — {al.get('event')}:** {al.get('headline')}")
-    else:
-        st.caption("Official NWS Monterey (`MTR`) Active Alerts for Tassajara point: None active (or cached offline).")
-
-    # --- Section 1: Creek Corridor Nowcast (Now–6h) ---
-    st.markdown("### Creek Corridor Nowcast (Now–6h)")
-    dam_info = creek_bundle.get("debris_anomaly") or {}
-    if dam_info.get("active"):
-        st.warning(
-            f"**Observed Stage-Drop Anomaly (2-Sample Confirmed):** Stage fell by "
-            f"**{dam_info.get('drop_ft', 0.0):.2f} ft** within 15–30 min during active rain "
-            f"(detected {dam_info.get('detected_utc', '')}). Consistent with potential upstream debris impoundment or sensor obstruction."
-        )
-
-    a1, a2, a3, a4 = st.columns([1.2, 1.2, 1.2, 1.4])
-    stage_ft = float(latest_ok["stream_stage_ft"]) if latest_ok and pd.notna(latest_ok.get("stream_stage_ft")) else None
-    rise_ft_hr = float(latest_ok.get("rate_of_rise_m_hr") or 0.0) * FT_PER_M if latest_ok else None
-    low_chord_ft = next((float(lm["stage_ft"]) for lm in landmarks if lm.get("id") == "bridge_low_chord"), 12.5)
-    clearance_ft = (low_chord_ft - stage_ft) if stage_ft is not None else None
-    i15_in = float((state.get("stone_office_i15_mm") or {}).get("num") or 0.0) / 25.4
-    i60_in = float((state.get("stone_office_i60_mm") or {}).get("num") or 0.0) / 25.4
-    ch_r = float(ref_dict.get("CHWC1", {}).get("precip_1hr_mm") or 0.0) / 25.4
-    vt_r = float(ref_dict.get("VTCC1", {}).get("precip_1hr_mm") or 0.0) / 25.4
-
-    a1.metric(
-        "Observed Stage (Footbridge)", f"{stage_ft:.2f} ft" if stage_ft is not None else "Pending",
-        f"Clearance to Low Chord: {clearance_ft:.1f} ft" if clearance_ft is not None else "Placeholder datum",
-        delta_color="off",
-        help="Water height above creek datum measured by the 60 GHz radar on the Old Bathhouse Footbridge, plus vertical clearance below the bridge low chord.",
-    )
-    a2.metric(
-        "Stage Trend (dH/dt)", f"{rise_ft_hr:+.2f} ft/hr" if rise_ft_hr is not None else "Pending",
-        f"Debris-Dam Drop Flag: {'ACTIVE' if dam_info.get('active') else 'None'}",
-        delta_color="off",
-        help="Rate of creek rise or fall (ft/hr). Also monitors for abrupt >= 0.5 ft drops over 15–30 min during active rain (possible upstream woody debris dam).",
-    )
-    a3.metric(
-        "Short-Term Rain (I15 / I60)", f"{i15_in:.2f}\" / {i60_in:.2f}\"",
-        f"Crest 1h: CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"",
-        delta_color="off",
-        help="Rolling 15-minute (I15) and 60-minute (I60) Stone Office rain intensity alongside live headwater ridge gauges at Chews Ridge (CHWC1) and Ventana Cone (VTCC1).",
-    )
-    with a4:
-        st.markdown(
-            '<div class="tzmc-card" style="padding:10px 12px;font-size:0.80rem;min-height:84px;" '
-            'title="Reserved slot for a local LAN snapshot from the Reolink Altas camera aimed at the Old Bathhouse Footbridge for visual debris verification.">'
-            '<b>Footbridge Visual Verification Slot</b> <span style="opacity:0.65;cursor:help;">&#9432;</span><br>'
-            '<span class="tzmc-muted">Reserved for local Reolink Altas camera snapshot (offline LAN).</span></div>',
-            unsafe_allow_html=True,
-        )
-
-    # --- Section 2: Road, Ridge & Incoming Storm Horizon (6–72h) ---
-    st.markdown("### Road, Ridge & Incoming Storm Horizon (6–72h)")
-    fc72 = future_fc_df.head(72).copy() if not future_fc_df.empty else pd.DataFrame()
-    def _sum_in(df_s: pd.DataFrame, col: str, hrs: int) -> float:
-        if df_s.empty or col not in df_s.columns:
-            return 0.0
-        return round(float(pd.to_numeric(df_s.head(hrs)[col], errors="coerce").fillna(0.0).sum()) / 25.4, 2)
-
+    # --- Pre-compute core metrics for Dual-Track Triage Banner & KPI cards ---
+    fc72 = future_fc_df.head(72).copy() if future_fc_df is not None and not future_fc_df.empty else pd.DataFrame()
     exp6, exp24, exp72 = _sum_in(fc72, "mos_qpf_mm", 6), _sum_in(fc72, "mos_qpf_mm", 24), _sum_in(fc72, "mos_qpf_mm", 72)
-    p90_6, p90_24, p90_72 = _sum_in(fc72, "mos_qpf_p90_mm", 6), _sum_in(fc72, "mos_qpf_p90_mm", 24), _sum_in(fc72, "mos_qpf_p90_mm", 72)
+    p90_6, p90_24, p90_72_storm = _damped_storm_p90_in(fc72, 6), _damped_storm_p90_in(fc72, 24), _damped_storm_p90_in(fc72, 72)
+    p90_72_raw = _sum_in(fc72, "mos_qpf_p90_mm", 72)
     ch72 = _sum_in(fc72, "chews_qpf_mean_mm", 72)
 
     fzl_min_ft = None
@@ -365,49 +495,359 @@ def render_emergency_ops_view(
         fzl_s = pd.to_numeric(fc72["om_freezing_level_m"], errors="coerce").dropna()
         if not fzl_s.empty:
             fzl_min_ft = round(float(fzl_s.min()) * FT_PER_M, 0)
-    fzl_sub = (
-        f"Chews ({CHEWS_ELEV_FT:,.0f} ft): {'At/Below Summit' if fzl_min_ft <= CHEWS_ELEV_FT else 'Above Summit'}"
-        if fzl_min_ft is not None else f"Awaiting next NWP run (Chews: {CHEWS_ELEV_FT:,.0f} ft)"
-    )
 
     wet_window = "Dry through 72h"
+    wet_start: Optional[str] = None
     if not fc72.empty and "mos_qpf_mm" in fc72.columns:
         wet_rows = fc72[pd.to_numeric(fc72["mos_qpf_mm"], errors="coerce").fillna(0.0) >= 0.254]
         if not wet_rows.empty:
-            t0 = pd.to_datetime(wet_rows.iloc[0]["valid_time_utc"], utc=True).tz_convert(LOCAL_TZ).strftime("%a %Hh")
-            t1 = pd.to_datetime(wet_rows.iloc[-1]["valid_time_utc"], utc=True).tz_convert(LOCAL_TZ).strftime("%a %Hh")
-            wet_window = f"{t0}–{t1}"
+            wet_start, wet_window = _fmt_wet_window(wet_rows.iloc[0]["valid_time_utc"], wet_rows.iloc[-1]["valid_time_utc"])
 
+    i15_in = float((state.get("stone_office_i15_mm") or {}).get("num") or 0.0) / 25.4
+    i60_in = float((state.get("stone_office_i60_mm") or {}).get("num") or 0.0) / 25.4
+    ch_r = float(ref_dict.get("CHWC1", {}).get("precip_1hr_mm") or 0.0) / 25.4
+    vt_r = float(ref_dict.get("VTCC1", {}).get("precip_1hr_mm") or 0.0) / 25.4
+    max_1h_in = max(i60_in, ch_r, vt_r)
+
+    ffg = (creek_bundle or {}).get("cnrfc_ffg") or {}
+    ffg_live = ffg.get("status") == "OK" and ffg.get("ffg_1h_in") is not None
+    ffg_1h = float(ffg["ffg_1h_in"]) if ffg_live else bl["ffg_1h"]
+    ffg_3h = float(ffg.get("ffg_3h_in") or bl["ffg_3h"]) if ffg_live else bl["ffg_3h"]
+    ffg_6h = float(ffg.get("ffg_6h_in") or bl["ffg_6h"]) if ffg_live else bl["ffg_6h"]
+
+    wytd = float((creek_bundle or {}).get("wytd_in", 0.0))
+    proj_wytd_exp = round(wytd + exp72, 2)
+    proj_wytd_p90 = round(wytd + p90_72_storm, 2)
+    api_in = float(s.get("api_in", 0.0))
+
+    # --- Scoped CSS: exception-only text color on native st.metric delta pills ---
+    st.markdown(
+        '<style>'
+        '[class*="st-key-storm_tone_amber_"] [data-testid="stMetricDelta"], '
+        '[class*="st-key-storm_tone_amber_"] [data-testid="stMetricDelta"] * { color: #f59e0b !important; }'
+        '[class*="st-key-storm_tone_orange_"] [data-testid="stMetricDelta"], '
+        '[class*="st-key-storm_tone_orange_"] [data-testid="stMetricDelta"] * { color: #f97316 !important; }'
+        '[class*="st-key-storm_tone_red_"] [data-testid="stMetricDelta"], '
+        '[class*="st-key-storm_tone_red_"] [data-testid="stMetricDelta"] * { color: #ef4444 !important; }'
+        '[class*="st-key-storm_tone_purple_"] [data-testid="stMetricDelta"], '
+        '[class*="st-key-storm_tone_purple_"] [data-testid="stMetricDelta"] * { color: #a855f7 !important; }'
+        '</style>',
+        unsafe_allow_html=True,
+    )
+
+    # --- Compact Telemetry Strip (uses shared .met-subbanner class from app.py) ---
+    radar_ts = (state.get("creek_radar_last_utc") or {}).get("text") or (latest_ok.get("valid_time_utc") if latest_ok else None)
+    radar_age = _age_minutes(radar_ts, now_utc)
+    if radar_age is None:
+        radar_tone, radar_txt = "slate", "Pending"
+    else:
+        radar_tone = _age_tone(radar_age)
+        radar_txt = f"{'Live' if radar_age <= 15 else ('Delayed' if radar_age <= 45 else 'Stale')} ({radar_age:.0f}m)"
+
+    wx_src = (state.get("stone_office_telemetry_source") or {}).get("text") or "WL_CLOUD"
+    wx_lbl = "Local LAN" if "LAN" in wx_src else "Cloud API"
+    wx_ts = None
+    if obs_df is not None and not obs_df.empty:
+        if "exact_obs_time_utc" in obs_df.columns and pd.notna(obs_df.iloc[0].get("exact_obs_time_utc")):
+            wx_ts = str(obs_df.iloc[0]["exact_obs_time_utc"])
+        else:
+            wx_ts = str(obs_df.iloc[0]["valid_time_utc"])
+    obs_age = _age_minutes(wx_ts, now_utc)
+    wx_tone = _age_tone(obs_age)
+    wx_txt = f"{wx_lbl} ({obs_age:.0f}m)" if obs_age is not None else "Offline"
+
+    ch_info, vt_info = ref_dict.get("CHWC1", {}), ref_dict.get("VTCC1", {})
+    ch_on, vt_on = bool(ch_info.get("online")), bool(vt_info.get("online"))
+    crest_tone = "green" if (ch_on and vt_on) else ("amber" if (ch_on or vt_on) else "red")
+    crest_txt = "CHWC1 / VTCC1 Live" if (ch_on and vt_on) else f"CHWC1 {'Live' if ch_on else 'Stale'} / VTCC1 {'Live' if vt_on else 'Stale'}"
+
+    fc_mode = (state.get("forecast_fetch_mode") or {}).get("text") or "LIVE"
+    fc_ts = str(fc72.iloc[0]["issue_time_utc"]) if (not fc72.empty and "issue_time_utc" in fc72.columns and pd.notna(fc72.iloc[0].get("issue_time_utc"))) else (state.get("forecast_fetch_mode") or {}).get("updated_utc")
+    fc_age = _age_minutes(fc_ts, now_utc)
+    if fc_mode == "OFFLINE_CACHE":
+        fc_tone, fc_txt = ("amber" if (fc_age or 0) <= 360 else "red"), "Offline Cache"
+    else:
+        fc_tone = _age_tone(fc_age, green_max=480.0, amber_max=720.0)
+        try:
+            fc_init = pd.to_datetime(fc_ts, utc=True).tz_convert(LOCAL_TZ).strftime("%H:%M %Z") if fc_ts else "Live"
+        except Exception:
+            fc_init = "Live"
+        fc_txt = fc_init
+
+    dot_hex = {"green": "#10b981", "amber": "#f59e0b", "orange": "#f97316", "red": "#ef4444", "slate": "#64748b"}
+    def _dot(t: str) -> str:
+        return f'<span style="color:{dot_hex.get(t, "#64748b")};font-size:0.72rem;">&#9679;</span>'
+
+    def _seg(k: str, d: str, v: str) -> str:
+        return f'<span style="white-space:nowrap;"><b>{k}:</b> {d} {v}</span>'
+
+    rendered_str = now_utc.astimezone(ZoneInfo(LOCAL_TZ)).strftime("%Y-%m-%d %H:%M %Z")
+    st.markdown(
+        f'<div class="met-subbanner" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:2px 0 12px 0;">'
+        f'{_seg("STONE OFFICE WX", _dot(wx_tone), wx_txt)}<span style="opacity:0.45;">&bull;</span>'
+        f'{_seg("CREEK RADAR", _dot(radar_tone), radar_txt)}<span style="opacity:0.45;">&bull;</span>'
+        f'{_seg("CREST GAUGES", _dot(crest_tone), crest_txt)}<span style="opacity:0.45;">&bull;</span>'
+        f'{_seg("NWS/MOS INIT", _dot(fc_tone), fc_txt)}<span style="opacity:0.45;">&bull;</span>'
+        f'<span style="white-space:nowrap;opacity:0.82;"><b>UPDATED:</b> {rendered_str}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    # --- Unified 3-Column Warning Banner (matches Everyday & Scientific banner geometry & column order) ---
+    sit = _compute_situation_summary(
+        s, latest_ok, landmarks, dam_info, i15_in, max_1h_in, ffg_1h, bl,
+        wytd, exp24, exp72, p90_72_storm, fzl_min_ft, wet_window, wet_start,
+    )
+    b_bg, b_border, b_txt = TONE_STYLES[sit["tier_tone"]]
+    accent_hex = {"green": "#10b981", "amber": "#f59e0b", "orange": "#f97316", "red": "#ef4444", "purple": "#a855f7"}
+
+    def _col_cell(title_lbl: str, item: Dict[str, str]) -> str:
+        t = item["tone"]
+        st_col = accent_hex[t] if t != "green" else "inherit"
+        st_w = "700" if t != "green" else "600"
+        return (
+            f'<div style="font-size:0.84rem;line-height:1.45;">'
+            f'<b>{title_lbl}:</b> <span style="color:{st_col};font-weight:{st_w};">{item["status"]}</span> '
+            f'&mdash; <span style="opacity:0.90;">{item["text"]}</span>'
+            f'</div>'
+        )
+
+    pill_summary = f'API: {api_in:.2f}" &nbsp;|&nbsp; WYTD: {wytd:.2f}" / {bl["slide_in"]:.0f}" &nbsp;|&nbsp; 72h MOS: {exp72:.2f}" (P90 {p90_72_storm:.2f}")'
+    st.markdown(
+        f'<div style="background:{b_bg};border:1px solid {b_border};border-left:5px solid {b_txt};'
+        f'border-radius:10px;padding:14px 18px;margin-bottom:10px;">'
+        f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">'
+        f'<div style="display:flex;align-items:center;gap:9px;font-size:0.95rem;font-weight:800;line-height:1.3;">'
+        f'<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:{b_txt};flex-shrink:0;"></span>'
+        f'<span>CREEK FLOOD &amp; TASSAJARA ROAD WARNING SYSTEM &mdash; <span style="color:{b_txt};">{sit["tier_label"]}</span></span></div>'
+        f'<div style="font-size:0.78rem;font-weight:500;padding:4px 10px;'
+        f'border-radius:6px;background:rgba(15,23,42,0.28);border:1px solid rgba(148,163,184,0.32);white-space:nowrap;">{pill_summary}</div>'
+        f'</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px 22px;">'
+        f'{_col_cell("Tassajara Road (14-mi Unpaved)", sit["road_now"])}'
+        f'{_col_cell("Tassajara Creek &amp; Bridges", sit["creek_now"])}'
+        f'{_col_cell("Incoming 72h Outlook", sit["outlook_72h"])}'
+        f'</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    nws_alerts = (creek_bundle or {}).get("nws_alerts") or []
+    if nws_alerts:
+        for al in nws_alerts:
+            st.markdown(
+                f'<div style="background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.38);'
+                f'border-left:4px solid #f59e0b;border-radius:8px;padding:8px 16px;margin-bottom:12px;'
+                f'font-size:0.82rem;line-height:1.42;">'
+                f'<b style="color:#f59e0b;">NWS Monterey (MTR) &mdash; {al.get("event")}:</b> {al.get("headline")}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+    else:
+        st.caption("Official NWS Monterey (MTR) Active Alerts for Tassajara point: None active.")
+
+    # --- Section 1: Creek Corridor Nowcast (Now–6h) ---
+    st.markdown("### Creek Corridor Nowcast (Now–6h)")
+    a1, a2, a3, a4 = st.columns(4)
+    stage_ft = float(latest_ok["stream_stage_ft"]) if latest_ok and pd.notna(latest_ok.get("stream_stage_ft")) else None
+    rise_ft_hr = float(latest_ok.get("rate_of_rise_m_hr") or 0.0) * FT_PER_M if latest_ok else None
+    low_chord_ft = next((float(lm["stage_ft"]) for lm in landmarks if lm.get("id") == "bridge_low_chord"), 12.5)
+    clearance_ft = (low_chord_ft - stage_ft) if stage_ft is not None else None
+
+    if stage_ft is None:
+        a1_delta, a1_tone = "Placeholder datum", "neutral"
+    elif clearance_ft <= 0:
+        a1_delta, a1_tone = "Low chord reached", "red"
+    elif clearance_ft <= 2.5:
+        a1_delta, a1_tone = f"{clearance_ft:.1f} ft below low chord", "orange"
+    elif stage_ft >= 5.0:
+        a1_delta, a1_tone = f"{clearance_ft:.1f} ft below low chord", "amber"
+    else:
+        a1_delta, a1_tone = f"Clearance to Low Chord: {clearance_ft:.1f} ft", "neutral"
+
+    with a1:
+        with st.container(key=f"storm_tone_{a1_tone}_a1"):
+            st.metric(
+                "Observed Stage (Footbridge)",
+                f"{stage_ft:.2f} ft" if stage_ft is not None else "Pending",
+                a1_delta,
+                delta_color="off",
+                help=(
+                    f"Water height above creek datum at Old Bathhouse Footbridge "
+                    f"({'awaiting mount & survey; ' if stage_ft is None else ''}15-min baseline; 5-min during rapid change).  \n"
+                    f"Watch **clearance to low chord ({low_chord_ft:.1f} ft)** — floating logs and rootwads snag on bridge stringers well before water reaches the deck."
+                ),
+            )
+
+    if dam_info.get("active"):
+        a2_delta, a2_tone = f"Debris-Dam Drop: -{dam_info.get('drop_ft', 0.0):.2f} ft", "purple"
+    elif rise_ft_hr is None:
+        a2_delta, a2_tone = "Debris-Dam Drop Flag: None", "neutral"
+    elif rise_ft_hr >= 1.0:
+        a2_delta, a2_tone = "Rapid rise · Drop Flag: None", "orange"
+    elif rise_ft_hr >= 0.5:
+        a2_delta, a2_tone = "Rising · Drop Flag: None", "amber"
+    else:
+        a2_delta, a2_tone = "Debris-Dam Drop Flag: None", "neutral"
+
+    with a2:
+        with st.container(key=f"storm_tone_{a2_tone}_a2"):
+            st.metric(
+                "Stage Trend (dH/dt)",
+                f"{rise_ft_hr:+.2f} ft/hr" if rise_ft_hr is not None else "Pending",
+                a2_delta,
+                delta_color="off",
+                help=(
+                    "Rate of creek rise or fall (ft/hr). **+0.5 to +1.0 ft/hr** signals rapid watershed response.  \n"
+                    "**Debris-Dam Watch:** Triggers on a 2-sample confirmed **drop >= 0.5 ft in 15–30 min during active rain** "
+                    "(possible upstream woody debris jam with outburst surge risk)."
+                ),
+            )
+
+    i15_pct = (i15_in / bl["i15_trig"]) * 100.0
+    h1_pct = (max_1h_in / ffg_1h) * 100.0
+    if i15_in >= bl["i15_trig"]:
+        a3_delta, a3_tone = f"Debris trigger · Crest {max(ch_r, vt_r):.2f}\"", "red"
+    elif max_1h_in >= ffg_1h:
+        a3_delta, a3_tone = f"1h FFG hit · CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "red"
+    elif max_1h_in >= bl["i60_trig"]:
+        a3_delta, a3_tone = f"Heavy 1h · CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "orange"
+    elif i15_in >= 0.15 or max_1h_in >= 0.25:
+        a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "amber"
+    else:
+        a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "neutral"
+
+    with a3:
+        with st.container(key=f"storm_tone_{a3_tone}_a3"):
+            st.metric(
+                "Short-Term Rain (I15 / I60)",
+                f"{i15_in:.2f}\" / {i60_in:.2f}\"",
+                a3_delta,
+                delta_color="off",
+                help=(
+                    f"Rolling 15-min (I15) and 60-min (I60) Stone Office rain + live ridge gauges (`CHWC1`, `VTCC1`).  \n"
+                    f"**Live thresholds:** Canyon I15 is **{i15_pct:.0f}%** of {bl['i15_trig']:.2f}\" debris-flow trigger; "
+                    f"peak 1h ({max_1h_in:.2f}\") is **{h1_pct:.0f}%** of {ffg_1h:.2f}\" 1h FFG.  \n"
+                    f"Ridge rain often leads canyon creek response by **1–3 hrs**."
+                ),
+            )
+
+    with a4:
+        with st.container(key="storm_tone_neutral_a4"):
+            st.metric(
+                "Footbridge Visual Check",
+                "Camera Slot",
+                "Reserved: Reolink Altas (LAN)",
+                delta_color="off",
+                help="Reserved for local offline LAN snapshots from the Reolink Altas camera aimed at Old Bathhouse Footbridge to visually confirm debris jams or sensor obstructions.",
+            )
+
+    # --- Section 2: Road, Ridge & Incoming Storm Horizon (6–72h) ---
+    st.markdown("### Road, Ridge & Incoming Storm Horizon (6–72h)")
     b1, b2, b3, b4 = st.columns(4)
-    b1.metric(
-        "Stone Office MOS Rain (6h / 24h / 72h)", f"{exp6:.2f}\" / {exp24:.2f}\" / {exp72:.2f}\"",
-        f"P90: {p90_6:.2f}\" / {p90_24:.2f}\" / {p90_72:.2f}\" | Chews 72h: {ch72:.2f}\"",
-        delta_color="off",
-        help="Expected (P50) and high-end (P90) MOS rainfall totals over the next 6, 24, and 72 hours at Stone Office, plus 72-hour mean forecast rain at Chews Ridge.",
-    )
-    b2.metric(
-        "Min 72h Freezing Level vs Chews", f"{fzl_min_ft:,.0f} ft" if fzl_min_ft is not None else "Pending",
-        fzl_sub, delta_color="off",
-        help="Lowest forecast 0°C freezing-level altitude over the next 72 hours compared against Chews Ridge summit (5,039 ft) to assess snow/ice risk on Tassajara Road.",
-    )
-    b3.metric(
-        "Recent Rain (24h / 72h) & 30d API", f"{s.get('precip_24hr_in', 0.0):.2f}\" / {s.get('precip_72hr_in', 0.0):.2f}\"",
-        f"API: {s.get('api_in', 0.0):.2f}\" | Wet: {wet_window}", delta_color="off",
-        help="Observed Stone Office rain over the past 24 and 72 hours, 30-day decayed Antecedent Precipitation Index (API), and the upcoming 72-hour wet timing window.",
-    )
-    wytd = float(creek_bundle.get("wytd_in", 0.0))
-    b4.metric(
-        "Oct 1 WYTD vs 10\" Slide Mark", f"{wytd:.2f} / {SLIDE_SEASON_MARK_IN:.1f} in",
-        f"{'Above' if wytd >= SLIDE_SEASON_MARK_IN else 'Below'} 10.0 in regional priming mark", delta_color="off",
-        help="Cumulative Stone Office rainfall since October 1 compared against the regional 10-inch hillslope saturation benchmark for shallow slides and road slumps.",
-    )
 
-    # --- Two Clean Operational Charts (Explicitly Anchored Dual Axes) ---
+    p90_elevated = p90_72_storm >= 2.0 or (exp72 >= 0.15 and p90_72_storm >= 1.8 * exp72) or p90_72_raw >= 2.5
+    if p90_72_storm >= 3.0:
+        b1_tone = "orange"
+    elif p90_elevated:
+        b1_tone = "amber"
+    else:
+        b1_tone = "neutral"
+
+    with b1:
+        with st.container(key=f"storm_tone_{b1_tone}_b1"):
+            st.metric(
+                "Stone Office MOS Rain (6h / 24h / 72h)",
+                f"{exp6:.2f}\" / {exp24:.2f}\" / {exp72:.2f}\"",
+                f"72h P90: {p90_72_storm:.2f}\" | Chews 72h: {ch72:.2f}\"",
+                delta_color="off",
+                help=(
+                    f"Expected (P50) Stone Office rainfall over the next 6h, 24h, and 72h.  \n"
+                    f"**Forecast context:** 24h Storm P90 = **{p90_24:.2f}\"** • 72h Storm P90 = **{p90_72_storm:.2f}\"** • Chews 72h Mean = **{ch72:.2f}\"** • Wet window: **{wet_window}**.  \n"
+                    f"**Benchmarks:** **1.0\"/24h** or **1.5\"/72h** = slick clay grades; **2.25\"/24h** or **3.5\"/72h** on primed soil = elevated slipouts & creek rise; **>= 1.2\"/6h** on saturated ground = shallow-slide mark."
+                ),
+            )
+
+    caution_top = bl["chews_ft"] + bl["chews_buf_ft"]
+    if fzl_min_ft is None:
+        fzl_val, b2_delta, b2_tone = "Pending", f"Chews Summit: {bl['chews_ft']:,.0f} ft", "neutral"
+    elif fzl_min_ft <= bl["chews_ft"]:
+        diff = fzl_min_ft - bl["chews_ft"]
+        fzl_val, b2_delta, b2_tone = f"{fzl_min_ft:,.0f} ft", f"{diff:+,.0f} ft vs Chews · Snow/Ice", "red"
+    elif fzl_min_ft <= caution_top:
+        diff = fzl_min_ft - bl["chews_ft"]
+        fzl_val, b2_delta, b2_tone = f"{fzl_min_ft:,.0f} ft", f"{diff:+,.0f} ft vs Chews · Ice Watch", "amber"
+    else:
+        diff = fzl_min_ft - bl["chews_ft"]
+        fzl_val, b2_delta, b2_tone = f"{fzl_min_ft:,.0f} ft", f"{diff:+,.0f} ft above Chews ({bl['chews_ft']:,.0f} ft)", "neutral"
+
+    with b2:
+        with st.container(key=f"storm_tone_{b2_tone}_b2"):
+            st.metric(
+                "Min 72h Freezing Level vs Chews",
+                fzl_val,
+                b2_delta,
+                delta_color="off",
+                help=(
+                    f"Lowest 72h 0°C altitude compared to **Chews Ridge summit ({bl['chews_ft']:,.0f} ft)**.  \n"
+                    f"During heavy rain, **snow level drops 800–1,000 ft below** the freezing level: "
+                    f"**<= 5,850 ft** = wet snow/slush watch on summit; **<= 5,039 ft** = accumulating snow/ice on upper Tassajara Rd."
+                ),
+            )
+
+    r24_obs = float(s.get("precip_24hr_in", 0.0))
+    r72_obs = float(s.get("precip_72hr_in", 0.0))
+    if api_in < 1.0:
+        api_lbl, b3_tone = "Dry", "neutral"
+    elif api_in < 2.0:
+        api_lbl, b3_tone = "Priming", "neutral"
+    elif api_in < 3.5:
+        api_lbl, b3_tone = "Wet", "amber"
+    else:
+        api_lbl, b3_tone = "Saturated", "orange"
+
+    with b3:
+        with st.container(key=f"storm_tone_{b3_tone}_b3"):
+            st.metric(
+                "Recent Rain (24h / 72h) & 30d API",
+                f"{r24_obs:.2f}\" / {r72_obs:.2f}\"",
+                f"30d API: {api_in:.2f}\" ({api_lbl})",
+                delta_color="off",
+                help=(
+                    f"Observed Stone Office rain (**24h:** {r24_obs:.2f}\" • **72h:** {r72_obs:.2f}\") + 30-day decayed Antecedent Precipitation Index (API).  \n"
+                    f"**Scale:** **< 1.0\"** Dry • **1.0–2.0\"** Priming • **2.0–3.5\"** Wet (muddy road, faster runoff) • **>= 3.5\"** Saturated (high runoff fraction, road-cut slipouts)."
+                ),
+            )
+
+    if wytd >= bl["slide_in"]:
+        b4_delta, b4_tone = f"Above {bl['slide_in']:.0f}\" · Hillsides Primed", "orange"
+    elif proj_wytd_exp >= bl["slide_in"]:
+        b4_delta, b4_tone = f"+72h Exp {proj_wytd_exp:.2f}\" (>{bl['slide_in']:.0f}\" Mark)", "orange"
+    elif proj_wytd_p90 >= bl["slide_in"]:
+        b4_delta, b4_tone = f"+72h: {proj_wytd_exp:.2f}\" Exp | {proj_wytd_p90:.2f}\" P90 (>{bl['slide_in']:.0f}\")", "amber"
+    else:
+        b4_delta, b4_tone = f"+72h: {proj_wytd_exp:.2f}\" Exp | {proj_wytd_p90:.2f}\" P90", "neutral"
+
+    with b4:
+        with st.container(key=f"storm_tone_{b4_tone}_b4"):
+            st.metric(
+                "Oct 1 WYTD vs 10\" Slide Mark",
+                f"{wytd:.2f} / {bl['slide_in']:.1f} in",
+                b4_delta,
+                delta_color="off",
+                help=(
+                    f"Cumulative Stone Office rain since Oct 1 vs. the regional **10.0\"** Santa Lucia slide-season benchmark (Wilson & Wieczorek).  \n"
+                    f"**+72h Projections:** **{proj_wytd_exp:.2f}\"** Expected • **{proj_wytd_p90:.2f}\"** Storm-P90.  \n"
+                    f"Below **10\"**, deep colluvium absorbs most rain; above **10\"**, hillsides are seasonally primed for road slumps and rockfall."
+                ),
+            )
+
+    # --- Two Clean Operational Charts ---
     ch_col1, ch_col2 = st.columns(2)
     with ch_col1:
         st.markdown("**Observed Creek Stage vs. Landmarks & Local Rain (Past 72h)**")
         fig1 = make_subplots(specs=[[{"secondary_y": True}]])
-        gdf = creek_bundle.get("gauge_df", pd.DataFrame())
+        gdf = (creek_bundle or {}).get("gauge_df", pd.DataFrame())
         ok_df = gdf[(gdf["qc_flag"] == "OK") & gdf["stream_stage_ft"].notna()].copy() if not gdf.empty else pd.DataFrame()
         t_end = pd.Timestamp(now_utc).tz_convert(LOCAL_TZ)
         t_start = t_end - pd.Timedelta(hours=72)
@@ -415,80 +855,122 @@ def render_emergency_ops_view(
             ok_df["loc"] = pd.to_datetime(ok_df["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
             fig1.add_trace(go.Scatter(x=ok_df["loc"], y=ok_df["stream_stage_ft"], mode="lines+markers",
                                       line=dict(color="#0284c7", width=2.4), name="Observed Stage (ft)"), secondary_y=False)
-            stage_top = max(float(ok_df["stream_stage_ft"].max()) + 2.0, 15.5)
+            stage_top = max(float(ok_df["stream_stage_ft"].max()) + 2.5, 16.5)
         else:
             fig1.add_trace(go.Scatter(x=[t_start, t_end], y=[0.0, 0.0], mode="lines",
                                       line=dict(color="rgba(0,0,0,0)"), showlegend=False, hoverinfo="skip"), secondary_y=False)
-            fig1.add_annotation(x=t_start + pd.Timedelta(hours=36), y=8.0,
+            fig1.add_annotation(x=t_start + pd.Timedelta(hours=36), y=8.5,
                                 text="Awaiting footbridge radar telemetry", showarrow=False, font=dict(size=12, color="#94a3b8"))
-            stage_top = 15.5
-        max_r1 = 0.15
-        if not obs_df.empty:
+            stage_top = 16.5
+
+        creek_elevated = (
+            (stage_ft is not None and stage_ft >= 4.5)
+            or str(s.get("alert_code") or "GREEN").upper() != "GREEN"
+            or bool(dam_info.get("active"))
+        )
+        if creek_elevated:
+            fig1.add_shape(type="rect", xref="paper", x0=0, x1=1, yref="y", y0=5.0, y1=12.5,
+                           fillcolor="rgba(245, 158, 11, 0.07)", line_width=0, layer="below")
+            fig1.add_shape(type="rect", xref="paper", x0=0, x1=1, yref="y", y0=12.5, y1=stage_top,
+                           fillcolor="rgba(239, 68, 68, 0.11)", line_width=0, layer="below")
+
+        rain1_ceil = 1.0
+        if obs_df is not None and not obs_df.empty:
             o72 = obs_df.head(72).copy()
             o72["loc"] = pd.to_datetime(o72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
             o72["r_in"] = pd.to_numeric(o72["precip_1hr_mm"], errors="coerce").fillna(0.0) / 25.4
-            max_r1 = max(0.15, float(o72["r_in"].max()) * 1.35)
+            rain1_ceil = max(1.0, math.ceil(float(o72["r_in"].max()) * 1.25 * 4.0) / 4.0)
             fig1.add_trace(go.Bar(x=o72["loc"], y=o72["r_in"], name="Observed Rain (in/hr)",
                                   marker_color="rgba(16,185,129,0.55)"), secondary_y=True)
         for lm in landmarks:
             fig1.add_hline(y=float(lm["stage_ft"]), line_dash="dot", line_color=lm.get("color", "#64748b"),
                            annotation_text=f"{lm['label'].replace(' (Placeholder)', '')} ({lm['stage_ft']} ft)",
-                           annotation_position="top left", secondary_y=False)
-        fig1.update_yaxes(title_text="Stage (ft)", range=[0, stage_top], gridcolor=GRID_RGBA, secondary_y=False)
-        fig1.update_yaxes(title_text="Rain (in/hr)", range=[0, max_r1], showgrid=False, secondary_y=True)
-        fig1.update_layout(height=360, margin=dict(t=32, b=35, l=48, r=48), hovermode="x unified",
+                           annotation_position="top right", annotation_font_size=10, secondary_y=False)
+        fig1.update_yaxes(title_text="Stage (ft)", range=[0, stage_top], tickmode="linear", tick0=0, dtick=5, gridcolor=GRID_RGBA, secondary_y=False)
+        fig1.update_yaxes(
+            title_text="Rain (in/hr)", range=[0, rain1_ceil],
+            tickmode="linear", tick0=0.0, dtick=0.25 if rain1_ceil <= 1.5 else 0.5,
+            showgrid=False, secondary_y=True,
+        )
+        fig1.update_layout(height=365, margin=dict(t=32, b=35, l=48, r=48), hovermode="x unified",
                            plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
                            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))
         st.plotly_chart(fig1, width="stretch")
 
     with ch_col2:
-        st.markdown("**Incoming 72h MOS Rain (Expected / P90) & Freezing Level**")
+        st.markdown(f"**Incoming 72h MOS Rain & Freezing Level (72h: {exp72:.2f}\" Exp | {p90_72_storm:.2f}\" P90)**")
         fig2 = make_subplots(specs=[[{"secondary_y": True}]])
-        max_r2 = 0.20
-        has_fzl = False
+        rain2_ceil = 0.60
+        fzl_lo, fzl_hi = 3000.0, 10000.0
         if not fc72.empty:
             fc72["loc"] = pd.to_datetime(fc72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
             q_exp = pd.to_numeric(fc72.get("mos_qpf_mm", 0.0), errors="coerce").fillna(0.0) / 25.4
             q_p90 = pd.to_numeric(fc72.get("mos_qpf_p90_mm", 0.0), errors="coerce").fillna(0.0) / 25.4
-            max_r2 = max(0.20, float(max(q_exp.max(), q_p90.max())) * 1.30)
-            fig2.add_trace(go.Bar(x=fc72["loc"], y=q_exp, name="MOS Expected Rain (in/hr)", marker_color="#0284c7"), secondary_y=False)
-            fig2.add_trace(go.Scatter(x=fc72["loc"], y=q_p90, mode="lines", line=dict(color="#c2410c", width=1.8, dash="dash"),
-                                      name="MOS P90 Rain (in/hr)"), secondary_y=False)
+            rain2_ceil = max(0.60, math.ceil(float(max(q_exp.max(), q_p90.max())) * 1.25 * 5.0) / 5.0)
+            fig2.add_trace(go.Bar(x=fc72["loc"], y=q_exp, name="MOS Expected (in/hr)", marker_color="#0284c7"), secondary_y=False)
+            fig2.add_trace(go.Scatter(x=fc72["loc"], y=q_p90, mode="lines", line=dict(color="#f97316", width=1.8, dash="dash"),
+                                      name="MOS Hourly P90 (in/hr)"), secondary_y=False)
             if "om_freezing_level_m" in fc72.columns and fc72["om_freezing_level_m"].notna().any():
-                has_fzl = True
                 fzl_ft = (pd.to_numeric(fc72["om_freezing_level_m"], errors="coerce") * FT_PER_M).round(0)
+                fzl_lo = min(3000.0, math.floor(float(fzl_ft.min()) / 1000.0) * 1000.0)
+                fzl_hi = max(10000.0, math.ceil((float(fzl_ft.max()) + 500.0) / 1000.0) * 1000.0)
                 fig2.add_trace(go.Scatter(x=fc72["loc"], y=fzl_ft, mode="lines", line=dict(color="#818cf8", width=2.2),
                                           name="0°C Freezing Level (ft)"), secondary_y=True)
             else:
-                # Anchor secondary_y so Chews Ridge hline stays strictly on the right elevation axis
-                fig2.add_trace(go.Scatter(x=[fc72["loc"].iloc[0], fc72["loc"].iloc[-1]], y=[CHEWS_ELEV_FT, CHEWS_ELEV_FT],
+                fig2.add_trace(go.Scatter(x=[fc72["loc"].iloc[0], fc72["loc"].iloc[-1]], y=[bl["chews_ft"], bl["chews_ft"]],
                                           mode="lines", line=dict(color="rgba(0,0,0,0)"), showlegend=False, hoverinfo="skip"), secondary_y=True)
-        fig2.add_hline(y=CHEWS_ELEV_FT, line_dash="dot", line_color="#818cf8",
-                       annotation_text="Chews Ridge Summit (5,039 ft)", annotation_position="top right", secondary_y=True)
-        fig2.update_yaxes(title_text="Rain (in/hr)", range=[0, round(max_r2, 2)], gridcolor=GRID_RGBA, secondary_y=False)
-        fig2.update_yaxes(title_text="Freezing Level (ft MSL)", range=[2000, 12000] if not has_fzl else None,
-                          showgrid=False, secondary_y=True)
-        fig2.update_layout(height=360, margin=dict(t=32, b=35, l=48, r=52), hovermode="x unified",
+
+        # Shaded Snow/Ice Watch Band (5,039-5,850 ft) + Chews Summit dashed line strictly on y2
+        caution_top = bl["chews_ft"] + bl["chews_buf_ft"]
+        fig2.add_shape(type="rect", xref="paper", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=caution_top,
+                       fillcolor="rgba(245, 158, 11, 0.11)", line_width=0, layer="below")
+        fig2.add_shape(type="line", xref="paper", x0=0, x1=1, yref="y2", y0=bl["chews_ft"], y1=bl["chews_ft"],
+                       line=dict(color="#f59e0b", width=1.5, dash="dash"))
+        fig2.add_annotation(xref="paper", x=0.01, yref="y2", y=bl["chews_ft"], xanchor="left", yanchor="bottom",
+                            text=f"Chews Summit ({bl['chews_ft']:,.0f} ft) • +800 ft Watch",
+                            showarrow=False, bgcolor="rgba(15, 23, 42, 0.86)",
+                            bordercolor="rgba(245, 158, 11, 0.65)", borderwidth=1, borderpad=3,
+                            font=dict(size=10, color="#fde68a"))
+
+        # Heavy 1-hr rain benchmark (0.50 in/hr) on primary rain axis
+        fig2.add_shape(type="line", xref="paper", x0=0, x1=1, yref="y", y0=bl["i60_trig"], y1=bl["i60_trig"],
+                       line=dict(color="rgba(248, 113, 113, 0.55)", width=1.1, dash="dot"))
+        fig2.add_annotation(xref="paper", x=0.99, yref="y", y=bl["i60_trig"], xanchor="right", yanchor="bottom",
+                            text=f"Heavy Band ({bl['i60_trig']:.2f}\"/hr)",
+                            showarrow=False, bgcolor="rgba(15, 23, 42, 0.86)",
+                            bordercolor="rgba(248, 113, 113, 0.60)", borderwidth=1, borderpad=3,
+                            font=dict(size=10, color="#fecaca"))
+
+        fig2.update_yaxes(
+            title_text="Rain (in/hr)", range=[0, round(rain2_ceil, 2)],
+            tickmode="linear", tick0=0.0, dtick=0.2 if rain2_ceil <= 1.2 else 0.5,
+            gridcolor=GRID_RGBA, secondary_y=False,
+        )
+        fig2.update_yaxes(
+            title_text="Freezing Level (ft MSL)", range=[fzl_lo, fzl_hi],
+            tickmode="linear", tick0=2000.0, dtick=1000.0, tickformat=",",
+            showgrid=False, secondary_y=True,
+        )
+        fig2.update_layout(height=365, margin=dict(t=32, b=35, l=48, r=58), hovermode="x unified",
                            plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
                            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))
         st.plotly_chart(fig2, width="stretch")
 
     # --- Collapsible Regional Context & Historical Reference Strip ---
-    with st.expander("Regional Context: Downstream USGS 11151870, CNRFC FFG, Water Temp & External Links", expanded=False):
+    with st.expander("Regional Context: Downstream USGS 11151870, FFG Baselines, Water Temp & External Links", expanded=False):
         r1, r2, r3 = st.columns(3)
-        usgs = creek_bundle.get("usgs_11151870") or {}
+        usgs = (creek_bundle or {}).get("usgs_11151870") or {}
         r1.metric(
             "USGS 11151870 (Arroyo Seco Downstream)",
             f"{usgs.get('stage_ft')} ft" if usgs.get("stage_ft") is not None else "Pending / Cached",
             "Action 13 ft | Mod 15 ft | Rec 16.34 ft", delta_color="off",
-            help="Downstream regional context from USGS 11151870 (Arroyo Seco near Greenfield) via the modernized USGS OGC Water Data API.",
+            help="Live downstream stage on Arroyo Seco near Greenfield (larger basin, lags Tassajara Creek).  \n**13 ft** Action • **15 ft** Moderate • **16.34 ft** Record.",
         )
-        ffg = creek_bundle.get("cnrfc_ffg") or {}
-        ffg_str = f"{ffg.get('ffg_1h_in','--')} / {ffg.get('ffg_3h_in','--')} / {ffg.get('ffg_6h_in','--')} in" if ffg.get("status") == "OK" else "NoData / Cached"
+        ffg_lbl = f"{ffg_1h:.2f}\" / {ffg_3h:.2f}\" / {ffg_6h:.2f}\""
+        ffg_sub = f"Live CNRFC Cache ({str(ffg.get('fetched_utc',''))[:10]})" if ffg_live else "Fallback Baseline (Santa Lucia)"
         r2.metric(
-            "CNRFC Gridded FFG (1h / 3h / 6h)", ffg_str, f"Status: {ffg.get('status', 'Unfetched')}",
-            delta_color="off",
-            help="Daily cached California-Nevada River Forecast Center Flash Flood Guidance (1h, 3h, and 6h rainfall needed for flash flooding).",
+            "Flash Flood Guidance (1h / 3h / 6h)", ffg_lbl, ffg_sub, delta_color="off",
+            help="1h, 3h, and 6h rainfall needed to initiate small-stream flash flooding. Uses live CNRFC cache when available; falls back to documented Santa Lucia static baselines offline or when no bulletin is active.",
         )
         wt_c = latest_ok.get("water_temp_c") if latest_ok else None
         r3.metric(
@@ -496,7 +978,7 @@ def render_emergency_ops_view(
             f"{float(wt_c):.1f} °C ({float(wt_c)*9/5+32:.1f} °F)" if pd.notna(wt_c) else "Awaiting PT100",
             f"Battery: {latest_ok.get('battery_v')} V" if latest_ok and latest_ok.get("battery_v") else "15-min LoRaWAN",
             delta_color="off",
-            help="Direct Tassajara Creek water temperature and battery health from the Milesight EM500-PT100 sensor.",
+            help="Direct creek water temperature and battery voltage (replace below **3.15 V**). Sudden cold drops during storms can signal snowmelt or high-elevation headwater runoff arriving at the canyon floor.",
         )
         if hist_storms:
             st.markdown("**Historical Storm Reference Anchors (`data/creek_landmarks.json`):**")
@@ -542,7 +1024,7 @@ def render_scientific_gauge_calibration(
                 fig_cal.add_trace(go.Scatter(x=h72["loc"], y=h72["discharge_index_cfs"], mode="lines",
                                              line=dict(color="#10b981", width=1.8, dash="dash"), name="Modeled Creek Q (CFS)"), secondary_y=True)
             fig_cal.update_yaxes(title_text="Observed Stage (ft)", gridcolor=GRID_RGBA, secondary_y=False)
-            fig_cal.update_yaxes(title_text="Modeled Discharge (CFS)", showgrid=False, secondary_y=True)
+            fig_cal.update_yaxes(title_text="Modeled Discharge (CFS)", tickmode="auto", showgrid=False, secondary_y=True)
             fig_cal.update_layout(title="Observed Stage vs. Modeled Discharge", height=320, margin=dict(t=42, b=30, l=45, r=45),
                                   hovermode="x unified", plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
                                   legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))

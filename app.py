@@ -3340,19 +3340,6 @@ ref_banner_str = (
     )
 )
 
-st.markdown(
-    f'<div class="met-subbanner">'
-    f'<b>PRIMARY ISS:</b> Stone Office Davis Vantage Pro2 '
-    f'(ID 36966 | 36.2337°N, 121.5501°W | 466 m / 1,529 ft MSL) &nbsp;&bull;&nbsp; '
-    f'<b>SANTA LUCIA REFS ({len(online_refs)}/5 LIVE):</b> {ref_banner_str}<br>'
-    f'<b>LAST OBSERVATION:</b> {last_obs_str} &nbsp;&bull;&nbsp; '
-    f'<b>NWS/MOS INIT:</b> {fc_issue_str} &nbsp;&bull;&nbsp; '
-    f'<b>SOLAR GEOMETRY (CLEAR-SKY):</b> {solar_state} '
-    f'(El: {solar_el:.1f}°, Az: {solar_az:.0f}°, Horizon: {horizon_elev:.0f}°) &nbsp;&bull;&nbsp; '
-    f'<b>ENGINE:</b> {active_model_name}'
-    f'</div>',
-    unsafe_allow_html=True,
-)
 
 
 # ---------------------------------------------------------------------------
@@ -3387,6 +3374,20 @@ with view_col2:
     else:
         smooth_sci_curve = True
 
+if not view_mode.startswith("⛈️"):
+    st.markdown(
+        f'<div class="met-subbanner">'
+        f'<b>PRIMARY ISS:</b> Stone Office Davis Vantage Pro2 '
+        f'(ID 36966 | 36.2337°N, 121.5501°W | 466 m / 1,529 ft MSL) &nbsp;&bull;&nbsp; '
+        f'<b>SANTA LUCIA REFS ({len(online_refs)}/5 LIVE):</b> {ref_banner_str}<br>'
+        f'<b>LAST OBSERVATION:</b> {last_obs_str} &nbsp;&bull;&nbsp; '
+        f'<b>NWS/MOS INIT:</b> {fc_issue_str} &nbsp;&bull;&nbsp; '
+        f'<b>SOLAR GEOMETRY (CLEAR-SKY):</b> {solar_state} '
+        f'(El: {solar_el:.1f}°, Az: {solar_az:.0f}°, Horizon: {horizon_elev:.0f}°) &nbsp;&bull;&nbsp; '
+        f'<b>ENGINE:</b> {active_model_name}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 if view_mode.startswith("🌤️"):
     render_layman_forecast_view(
         obs_df=obs_df, future_fc_df=future_fc_df, ref_dict=ref_dict,

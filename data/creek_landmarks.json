@@ -1,12 +1,12 @@
 {
   "gauge_id": "TASS_CREEK_FOOTBRIDGE",
-  "site_name": "Old Bathhouse Footbridge — Tassajara Creek",
+  "site_name": "Old Bathhouse Footbridge \u2014 Tassajara Creek",
   "calibrated": false,
-  "calibration_note": "PLACEHOLDER — Unsurveyed tape-down values. Survey bridge_datum_m and landmarks before setting ENABLE_STAGE_TIER_ESCALATION = True.",
+  "calibration_note": "PLACEHOLDER \u2014 Unsurveyed tape-down values. Survey bridge_datum_m and landmarks before setting ENABLE_STAGE_TIER_ESCALATION = True.",
   "bridge_datum_m": 4.572,
   "bridge_datum_ft": 15.0,
-  "radar_min_valid_m": 0.30,
-  "radar_max_valid_m": 10.00,
+  "radar_min_valid_m": 0.3,
+  "radar_max_valid_m": 10.0,
   "device_euis": {
     "radar_eui": "REPLACE_WITH_EM410_RDL_DEVEUI",
     "temp_eui": "REPLACE_WITH_EM500_PT100_DEVEUI"
@@ -63,5 +63,16 @@
       "stage_ft": null,
       "note": "High-intensity Santa Lucia AR; road slipouts & debris transport."
     }
-  ]
+  ],
+  "storm_baselines": {
+    "ffg_baseline_1h_in": 1.0,
+    "ffg_baseline_3h_in": 1.8,
+    "ffg_baseline_6h_in": 2.5,
+    "ffg_baseline_source": "Santa Lucia static baseline (NOAA/CNRFC fallback)",
+    "i15_debris_trigger_in": 0.25,
+    "i60_rapid_rise_in": 0.5,
+    "chews_summit_ft": 5039.0,
+    "chews_caution_buffer_ft": 811.0,
+    "wytd_slide_mark_in": 10.0
+  }
 }
