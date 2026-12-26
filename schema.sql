@@ -58,8 +58,6 @@ CREATE TABLE IF NOT EXISTS nws_forecasts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_nws_fc_valid ON nws_forecasts(valid_time_utc);
-CREATE INDEX IF NOT EXISTS idx_nws_fc_issue ON nws_forecasts(issue_time_utc);
-
 CREATE TABLE IF NOT EXISTS mos_corrected_forecasts (
     issue_time_utc TEXT,
     valid_time_utc TEXT,
@@ -80,8 +78,6 @@ CREATE TABLE IF NOT EXISTS mos_corrected_forecasts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_mos_fc_valid ON mos_corrected_forecasts(valid_time_utc);
-CREATE INDEX IF NOT EXISTS idx_mos_fc_issue ON mos_corrected_forecasts(issue_time_utc);
-
 -- ============================================================================
 -- Early Flood & Road Washout Warning System Tables
 -- ============================================================================
@@ -155,8 +151,6 @@ CREATE TABLE IF NOT EXISTS hydrological_forecast_series (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hydro_fc_valid ON hydrological_forecast_series(valid_time_utc);
-CREATE INDEX IF NOT EXISTS idx_hydro_fc_issue ON hydrological_forecast_series(issue_time_utc);
-
 -- 4. Operational Creek & Road Monitoring View
 DROP VIEW IF EXISTS vw_creek_flood_monitor;
 CREATE VIEW vw_creek_flood_monitor AS

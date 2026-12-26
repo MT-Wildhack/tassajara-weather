@@ -221,6 +221,9 @@ def ensure_schema_and_view(db_path: str = DB_PATH) -> None:
         conn.executescript(
             """
             DROP INDEX IF EXISTS idx_nws_valid_time;
+            DROP INDEX IF EXISTS idx_nws_fc_issue;
+            DROP INDEX IF EXISTS idx_mos_fc_issue;
+            DROP INDEX IF EXISTS idx_hydro_fc_issue;
             DROP VIEW IF EXISTS vw_mos_training_dataset;
             CREATE VIEW vw_mos_training_dataset AS
             WITH canonical_fc AS (
@@ -759,15 +762,9 @@ def store_backfill_to_sqlite(
             """,
             (now_iso,),
         )
-        conn.execute(
-            """
-            DELETE FROM mos_corrected_forecasts
-            WHERE issue_time_utc IN (
-                SELECT issue_time_utc FROM mos_corrected_forecasts
-                GROUP BY issue_time_utc HAVING COUNT(*) < 10
-            )
-            """
-        )
+        # Note: Do NOT delete issue_time_utc batches with COUNT(*) < 10; lead-bucket
+        # thinning intentionally retains 5 rows (Days 4-30) and 1 row (Day 31+) per run.
+        # Active forecast queries already guard with HAVING COUNT(*) >= 24.
 
         for stid in REFERENCE_STATIONS.keys():
             rdf = nwp_dict.get(stid, pd.DataFrame())

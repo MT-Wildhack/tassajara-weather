@@ -42,6 +42,7 @@ from backfill_and_train import (
     store_observations_to_sqlite,
     clean_num,
 )
+from db_maintenance import prune_forecast_tables
 
 Path("logs").mkdir(exist_ok=True)
 logging.basicConfig(
@@ -335,8 +336,6 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
 def run_nws_forecast_ingest(db_path: str = DB_PATH) -> int:
     import ingest_nws
     n_rows = ingest_nws.fetch_and_store_nws_hourly(db_path)
-    if hasattr(ingest_nws, "prune_old_forecasts"):
-        ingest_nws.prune_old_forecasts(db_path, keep_days=14)
     return int(n_rows or 0)
 
 
@@ -587,6 +586,11 @@ def main():
         run_alert_evaluation(DB_PATH)
     else:
         logger.info("Skipping alert dispatch (--skip-alerts active).")
+
+    try:
+        prune_forecast_tables(DB_PATH, full_keep_days=3, rolling_keep_days=30)
+    except Exception as exc:
+        logger.warning(f"Forecast table thinning failed (non-fatal): {exc}")
 
     if critical_failures:
         logger.error(f"Pipeline completed with critical failure(s): {'; '.join(critical_failures)}")

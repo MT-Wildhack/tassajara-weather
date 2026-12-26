@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -104,17 +104,24 @@ jobs:
 
             python -c "
           import sqlite3
+          from db_maintenance import checkpoint_and_maybe_vacuum
+          stats = checkpoint_and_maybe_vacuum(
+              'tassajara_weather.db',
+              force_vacuum=('${IS_WEEKLY}' == 'true'),
+              max_size_mb=55.0,
+              max_freelist_mb=8.0,
+              force_delete_journal=True,
+          )
           conn = sqlite3.connect('tassajara_weather.db', isolation_level=None, timeout=30)
           try:
-              conn.execute('PRAGMA wal_checkpoint(TRUNCATE);').fetchall()
-              conn.execute('PRAGMA journal_mode=DELETE;').fetchall()
-              if '${IS_WEEKLY}' == 'true':
-                  conn.execute('VACUUM;')
               obs_cnt = conn.execute('SELECT COUNT(*) FROM local_observations WHERE temp_c IS NOT NULL').fetchone()[0]
               fc_cnt = conn.execute('SELECT COUNT(*) FROM nws_forecasts').fetchone()[0]
               mos_cnt = conn.execute('SELECT COUNT(*) FROM mos_corrected_forecasts').fetchone()[0]
               g_cnt = conn.execute('SELECT COUNT(*) FROM stream_gauge_observations').fetchone()[0]
-              print(f'SQLite Integrity Verified -> Obs: {obs_cnt} | NWS: {fc_cnt} | MOS: {mos_cnt} | Gauge: {g_cnt}')
+              sz = stats['size_after_mb']
+              fl = stats['freelist_mb']
+              vac = stats['did_vacuum']
+              print(f'SQLite Integrity Verified -> Size: {sz} MB (freelist: {fl} MB, vacuumed={vac}) | Obs: {obs_cnt} | NWS: {fc_cnt} | MOS: {mos_cnt} | Gauge: {g_cnt}')
           finally:
               conn.close()
           "

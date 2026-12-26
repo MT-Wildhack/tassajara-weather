@@ -878,8 +878,7 @@ def ensure_hydro_schema(db_path: str = "tassajara_weather.db") -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_hydro_fc_valid
                 ON hydrological_forecast_series(valid_time_utc);
-            CREATE INDEX IF NOT EXISTS idx_hydro_fc_issue
-                ON hydrological_forecast_series(issue_time_utc);
+            DROP INDEX IF EXISTS idx_hydro_fc_issue;
 
             DROP VIEW IF EXISTS vw_creek_flood_monitor;
             CREATE VIEW vw_creek_flood_monitor AS
