@@ -6,6 +6,7 @@ the 5-station Santa Lucia boundary network (Chews Ridge CHWC1, Hastings CAHC1, A
 Big Sur PPSC1, Ventana Cone VTCC1), and Thermal + Hydrological MOS.
 """
 
+import os
 import math
 import sqlite3
 from pathlib import Path
@@ -155,8 +156,29 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-DB_PATH = "tassajara_weather.db"
-MODEL_PATH = Path("models/tassajara_mos_v1.joblib")
+def _get_runtime_setting(key: str, default: str = "") -> str:
+    val = os.getenv(key)
+    if val:
+        return str(val).strip()
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key]).strip()
+    except Exception:
+        pass
+    return default
+
+
+TZMC_DB_MODE = _get_runtime_setting("TZMC_DB_MODE", "local").lower()
+if TZMC_DB_MODE == "r2":
+    for _r2_key in ("R2_ACCOUNT_ID", "R2_BUCKET_NAME", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+        _v = _get_runtime_setting(_r2_key, "")
+        if _v and not os.getenv(_r2_key):
+            os.environ[_r2_key] = _v
+    DB_PATH = "/tmp/tassajara_r2/tassajara_weather.db"
+    MODEL_PATH = Path("/tmp/tassajara_r2/tassajara_mos_v1.joblib")
+else:
+    DB_PATH = "tassajara_weather.db"
+    MODEL_PATH = Path("models/tassajara_mos_v1.joblib")
 
 
 def _connect_ro(db_path: str = DB_PATH) -> sqlite3.Connection:
@@ -1098,6 +1120,12 @@ def backfill_missing_hindcast_verification(
 
 @st.cache_data(ttl=180)
 def load_all_dashboard_data():
+    if TZMC_DB_MODE == "r2":
+        try:
+            import r2_sync
+            r2_sync.ensure_fresh_local_db()
+        except Exception:
+            pass
     now_hour_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     now_hour_iso = now_hour_utc.isoformat()
 

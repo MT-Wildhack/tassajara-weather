@@ -7,3 +7,4 @@ joblib>=1.4,<2
 streamlit>=1.38,<2
 plotly>=5.22,<8
 watchdog>=4.0,<7
+boto3>=1.36.0
