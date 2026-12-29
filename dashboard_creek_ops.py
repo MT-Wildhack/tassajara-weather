@@ -266,17 +266,22 @@ def render_everyday_creek_section(
     obs_df: pd.DataFrame,
     now_hour_utc: datetime,
 ) -> None:
-    """View 1 (Everyday): Catchment Rain/Soil Wetness (pre-install) or Live Creek Stage & Water Temp."""
+    """View 1 (Everyday): Independent radar stage, PT100 water temp, and 72h rain/API view."""
     cb = creek_bundle or {}
     bl = _baselines(cb.get("landmarks_cfg") or {})
     latest_ok = cb.get("latest_ok")
     gdf = cb.get("gauge_df", pd.DataFrame())
     landmarks = (cb.get("landmarks_cfg") or {}).get("landmarks", [])
     s = (hydro_bundle or {}).get("summary", {})
-    rain_24_in = float(s.get("precip_24hr_in", 0.0))
     api_in = float(s.get("api_in", 0.0))
     runoff_pct = float(s.get("runoff_coeff_pct", 5.0))
     wytd_in = float(cb.get("wytd_in", 0.0))
+
+    ok_rows = gdf[gdf["qc_flag"] == "OK"].copy() if (not gdf.empty and "qc_flag" in gdf.columns) else pd.DataFrame()
+    stage_df = ok_rows[ok_rows["stream_stage_ft"].notna()].copy() if (not ok_rows.empty and "stream_stage_ft" in ok_rows.columns) else pd.DataFrame()
+    temp_df = ok_rows[ok_rows["water_temp_c"].notna()].copy() if (not ok_rows.empty and "water_temp_c" in ok_rows.columns) else pd.DataFrame()
+    has_stage, has_temp = not stage_df.empty, not temp_df.empty
+    wt_info = _water_temp_metrics(temp_df, latest_ok if has_stage else None)
 
     t_end = pd.Timestamp(now_hour_utc).tz_convert(LOCAL_TZ)
     t_start = t_end - pd.Timedelta(hours=72)
@@ -295,83 +300,81 @@ def render_everyday_creek_section(
     rain_72_in = round(float(o72["r_in"].sum()), 2) if not o72.empty else float(s.get("precip_72hr_in", 0.0))
     peak_1h_in = round(float(o72["r_in"].max()), 2) if not o72.empty else 0.0
 
-    st.subheader(
-        "Tassajara Catchment Rain & Soil Wetness (Past 72 Hours)"
-        if latest_ok is None
-        else "Tassajara Creek Height & Water Temperature (Past 72 Hours)"
+    soil_lbl = "Dry" if api_in < 1.0 else ("Priming" if api_in < 2.0 else ("Wet" if api_in < 3.5 else "Saturated"))
+    api_help = (
+        f'30-day decayed Antecedent Precipitation Index (API) tracking catchment soil moisture across Tassajara Canyon (current: **{api_in:.2f}"**).  \n'
+        '**Scale:** **< 1.0"** Dry • **1.0–2.0"** Priming • **2.0–3.5"** Wet (muddy road, faster runoff) • **≥ 3.5"** Saturated (high runoff fraction, road-cut slipouts).'
+    )
+    sm = bl["slide_in"]
+    wytd_delta = f'Above {sm:.0f}" slide-season mark' if wytd_in >= sm else f'{sm - wytd_in:.2f}" below {sm:.0f}" slide mark'
+    wtemp_str = f"{wt_info['wt_f']:.1f} °F ({wt_info['wt_c']:.1f} °C)" if wt_info["wt_c"] is not None else "Awaiting PT100"
+    wtemp_sub = (
+        f"3h change: {wt_info['delta_3h_f']:+.1f} °F ({wt_info['delta_3h_c']:+.1f} °C)"
+        if wt_info["delta_3h_c"] is not None else "PT100 Probe (15-min)"
     )
 
-    if latest_ok is None:
-        soil_lbl = "Dry" if api_in < 1.0 else ("Priming" if api_in < 2.0 else ("Wet" if api_in < 3.5 else "Saturated"))
-        sm = bl["slide_in"]
-        wytd_delta = f'Above {sm:.0f}" slide-season mark' if wytd_in >= sm else f'{sm - wytd_in:.2f}" below {sm:.0f}" slide mark'
-        c1, c2, c3 = st.columns(3)
-        c1.metric(
-            "Stone Office Rain (Past 72h)", f"{rain_72_in:.2f} in", f'Peak 1h: {peak_1h_in:.2f}"/hr',
-            delta_color="off",
-            help="Observed Stone Office tipping-bucket rainfall over the past 72 hours, with peak hourly intensity.",
-        )
-        c2.metric(
-            "Catchment Soil Wetness (30d API)", soil_lbl, f'30d API: {api_in:.2f}" · Runoff C: {runoff_pct:.0f}%',
-            delta_color="off",
-            help=(
-                f'30-day decayed Antecedent Precipitation Index (API) tracking catchment soil moisture across Tassajara Canyon (current: **{api_in:.2f}"**).  \n'
-                '**Scale:** **< 1.0"** Dry • **1.0–2.0"** Priming • **2.0–3.5"** Wet (muddy road, faster runoff) • **≥ 3.5"** Saturated (high runoff fraction, road-cut slipouts).'
-            ),
-        )
-        c3.metric(
-            "Water-Year Rain (Since Oct 1)", f"{wytd_in:.2f} in", wytd_delta,
-            delta_color="off",
-            help="Cumulative Stone Office rain since Oct 1. In the Santa Lucia Mountains, ~10 in typically primes hillsides for winter slides and faster creek response.",
-        )
-    else:
-        stage_ft = float(latest_ok.get("stream_stage_ft") or 0.0)
-        rise_ft_hr = float(latest_ok.get("rate_of_rise_m_hr") or 0.0) * FT_PER_M
+    if has_stage:
+        st.subheader("Tassajara Creek Height & Water Temperature (Past 72 Hours)")
+        st_row = stage_df.iloc[-1].to_dict()
+        stage_ft = float(st_row.get("stream_stage_ft") or 0.0)
+        rise_ft_hr = float(st_row.get("rate_of_rise_m_hr") or 0.0) * FT_PER_M
         lm_band = "Baseflow"
         for lm in sorted(landmarks, key=lambda x: float(x.get("stage_ft") or 0.0)):
             if stage_ft >= float(lm.get("stage_ft") or 0.0):
                 lm_band = str(lm.get("label") or "").replace(" (Placeholder)", "").strip() or lm_band
-        wt_info = _water_temp_metrics(gdf, latest_ok)
-        wtemp_str = f"{wt_info['wt_f']:.1f} °F ({wt_info['wt_c']:.1f} °C)" if wt_info["wt_c"] is not None else "Awaiting PT100"
-        wtemp_sub = (
-            f"3h change: {wt_info['delta_3h_f']:+.1f} °F ({wt_info['delta_3h_c']:+.1f} °C)"
-            if wt_info["delta_3h_c"] is not None else "PT100 Probe (15-min)"
-        )
         c1, c2, c3 = st.columns(3)
         c1.metric("Observed Creek Height", f"{stage_ft:.2f} ft", f"{lm_band} · {rise_ft_hr:+.2f} ft/hr", delta_color="off",
                   help="Observed water height at the Old Bathhouse Footbridge (15-min baseline; 5-min during rising water).")
         c2.metric("Creek Water Temperature", wtemp_str, wtemp_sub, delta_color="off",
                   help="Direct Tassajara Creek water temperature from the submerged PT100 probe at the Old Bathhouse Footbridge, with 3-hour change to track storm runoff pulses.")
-        c3.metric("Stone Office Rain (Past 24h)", f"{rain_24_in:.2f} in", f"Oct 1 WYTD: {wytd_in:.2f} in", delta_color="off",
-                  help="Rolling 24-hour Stone Office rainfall alongside cumulative Water-Year rainfall since October 1.")
-    ok_df = gdf[(gdf["qc_flag"] == "OK") & gdf["stream_stage_ft"].notna()].copy() if not gdf.empty else pd.DataFrame()
+        c3.metric("Catchment Soil Wetness (30d API)", soil_lbl, f'API: {api_in:.2f}" · WYTD: {wytd_in:.2f}"', delta_color="off",
+                  help=api_help + f'  \n**Oct 1 WYTD Rain:** {wytd_in:.2f}" ({wytd_delta}).')
+    elif has_temp:
+        st.subheader("Tassajara Creek Water Temperature & Catchment Rain (Past 72 Hours)")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Creek Water Temperature", wtemp_str, wtemp_sub, delta_color="off",
+                  help="Direct Tassajara Creek water temperature from the submerged PT100 probe at the Old Bathhouse Footbridge, with 3-hour change to track storm runoff pulses.")
+        c2.metric("Catchment Soil Wetness (30d API)", soil_lbl, f'30d API: {api_in:.2f}" · Runoff C: {runoff_pct:.0f}%', delta_color="off", help=api_help)
+        c3.metric("Water-Year Rain (Since Oct 1)", f"{wytd_in:.2f} in", wytd_delta, delta_color="off",
+                  help="Cumulative Stone Office rain since Oct 1. In the Santa Lucia Mountains, ~10 in typically primes hillsides for winter slides and faster creek response.")
+    else:
+        st.subheader("Tassajara Catchment Rain & Soil Wetness (Past 72 Hours)")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Stone Office Rain (Past 72h)", f"{rain_72_in:.2f} in", f'Peak 1h: {peak_1h_in:.2f}"/hr', delta_color="off",
+                  help="Observed Stone Office tipping-bucket rainfall over the past 72 hours, with peak hourly intensity.")
+        c2.metric("Catchment Soil Wetness (30d API)", soil_lbl, f'30d API: {api_in:.2f}" · Runoff C: {runoff_pct:.0f}%', delta_color="off", help=api_help)
+        c3.metric("Water-Year Rain (Since Oct 1)", f"{wytd_in:.2f} in", wytd_delta, delta_color="off",
+                  help="Cumulative Stone Office rain since Oct 1. In the Santa Lucia Mountains, ~10 in typically primes hillsides for winter slides and faster creek response.")
     fig = make_subplots(specs=[[{"secondary_y": True}]])
-    if not ok_df.empty:
-        ok_df["valid_local"] = pd.to_datetime(ok_df["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
+    wt_f_ser, wt_range = None, None
+    if has_temp:
+        temp_df["valid_local"] = pd.to_datetime(temp_df["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
+        wt_f_ser = (pd.to_numeric(temp_df["water_temp_c"], errors="coerce") * 9.0 / 5.0 + 32.0).round(1)
+        wt_v = wt_f_ser.dropna()
+        if not wt_v.empty:
+            wt_mid = 0.5 * (float(wt_v.min()) + float(wt_v.max()))
+            wt_half = max(5.0, (float(wt_v.max()) - float(wt_v.min())) * 0.65)
+            wt_range = [round(wt_mid - wt_half, 1), round(wt_mid + wt_half, 1)]
+
+    if has_stage:
+        stage_df["valid_local"] = pd.to_datetime(stage_df["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
         fig.add_trace(
             go.Scatter(
-                x=ok_df["valid_local"], y=ok_df["stream_stage_ft"], mode="lines+markers",
+                x=stage_df["valid_local"], y=stage_df["stream_stage_ft"], mode="lines+markers",
                 fill="tozeroy", fillcolor="rgba(2, 132, 199, 0.12)",
                 line=dict(color="#0284c7", width=2.5), marker=dict(size=4), name="Creek Height (ft)",
             ),
             secondary_y=False,
         )
-        wt_range = None
-        if ok_df["water_temp_c"].notna().any():
-            wt_f = (pd.to_numeric(ok_df["water_temp_c"], errors="coerce") * 9.0 / 5.0 + 32.0).round(1)
-            wt_valid = wt_f.dropna()
-            if not wt_valid.empty:
-                wt_mid = 0.5 * (float(wt_valid.min()) + float(wt_valid.max()))
-                wt_half = max(5.0, (float(wt_valid.max()) - float(wt_valid.min())) * 0.65)
-                wt_range = [round(wt_mid - wt_half, 1), round(wt_mid + wt_half, 1)]
+        if has_temp and wt_f_ser is not None:
             fig.add_trace(
                 go.Scatter(
-                    x=ok_df["valid_local"], y=wt_f, mode="lines",
+                    x=temp_df["valid_local"], y=wt_f_ser, mode="lines",
                     line=dict(color="#ea580c", width=2.0, dash="dot"), name="Water Temp (°F)",
                 ),
                 secondary_y=True,
             )
-        max_stage = max(float(ok_df["stream_stage_ft"].max()), 1.0)
+        max_stage = max(float(stage_df["stream_stage_ft"].max()), 1.0)
         y_top = max(max_stage + 2.0, 5.5)
         for lm in landmarks:
             lm_ft = float(lm.get("stage_ft") or 0.0)
@@ -387,6 +390,29 @@ def render_everyday_creek_section(
             fig.update_yaxes(title_text="Water Temp (°F)", range=wt_range, showgrid=False, secondary_y=True)
         else:
             fig.update_yaxes(title_text="Water Temp (°F)", tickmode="auto", showgrid=False, secondary_y=True)
+    elif has_temp and wt_f_ser is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=temp_df["valid_local"], y=wt_f_ser, mode="lines+markers",
+                line=dict(color="#ea580c", width=2.4), marker=dict(size=4), name="Water Temp (°F)",
+            ),
+            secondary_y=False,
+        )
+        r_pk = float(o72["r_in"].max()) if not o72.empty else 0.0
+        if not o72.empty:
+            fig.add_trace(
+                go.Bar(x=o72["loc"], y=o72["r_in"], name="Stone Office Rain (in/hr)",
+                       marker_color="rgba(16, 185, 129, 0.55)"),
+                secondary_y=True,
+            )
+        r_step = 0.1 if r_pk <= 0.35 else (0.25 if r_pk <= 1.1 else 0.5)
+        r_top = max(3.0 * r_step, math.ceil((max(r_pk, 0.05) * 1.25) / r_step) * r_step)
+        fig.update_xaxes(range=[t_start, t_end])
+        fig.update_yaxes(title_text="Water Temp (°F)", range=wt_range, gridcolor=GRID_RGBA, secondary_y=False)
+        fig.update_yaxes(
+            title_text="Hourly Rain (in/hr)", range=[0, round(r_top, 2)],
+            tickmode="linear", tick0=0.0, dtick=r_step, showgrid=False, secondary_y=True,
+        )
     else:
         if not o72.empty:
             fig.add_trace(
@@ -432,10 +458,12 @@ def render_everyday_creek_section(
         legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0),
     )
     st.plotly_chart(fig, width="stretch")
-    if latest_ok is None:
+    if not has_stage and not has_temp:
         st.caption(
             "Old Bathhouse Footbridge radar stage and PT100 water temperature will appear here automatically once commissioned."
         )
+    elif not has_stage:
+        st.caption("Old Bathhouse Footbridge radar stage will appear here automatically once commissioned.")
 
 def _fmt_wet_window(t0_utc: Any, t1_utc: Any) -> Tuple[str, str]:
     """Formats forecast rain start and window in plain 12-hour AM/PM local time."""
@@ -1275,41 +1303,51 @@ def render_scientific_gauge_calibration(
 ) -> None:
     """View 3 (Scientific): Stage-vs-Modeled-CFS & Water-vs-Air Temp calibration panel."""
     gdf = (creek_bundle or {}).get("gauge_df", pd.DataFrame())
-    ok_df = gdf[(gdf["qc_flag"] == "OK") & gdf["stream_stage_ft"].notna()].copy() if not gdf.empty else pd.DataFrame()
-    with st.expander("Physical Stream Gauge Calibration & Ecology Diagnostics (Milesight Stage vs. Modeled CFS)", expanded=not ok_df.empty):
-        if ok_df.empty:
+    ok_rows = gdf[gdf["qc_flag"] == "OK"].copy() if (not gdf.empty and "qc_flag" in gdf.columns) else pd.DataFrame()
+    stage_df = ok_rows[ok_rows["stream_stage_ft"].notna()].copy() if (not ok_rows.empty and "stream_stage_ft" in ok_rows.columns) else pd.DataFrame()
+    temp_df = ok_rows[ok_rows["water_temp_c"].notna()].copy() if (not ok_rows.empty and "water_temp_c" in ok_rows.columns) else pd.DataFrame()
+    has_any = not stage_df.empty or not temp_df.empty
+
+    with st.expander("Physical Stream Gauge Calibration & Ecology Diagnostics (Milesight Stage vs. Modeled CFS)", expanded=has_any):
+        if not has_any:
             st.info("Pre-commissioning: Once the Old Bathhouse Footbridge radar (EM410-RDL) and water temperature probe (EM500-PT100) begin reporting, this panel will automatically plot Observed Stage (ft) vs. Modeled Routed Discharge (CFS) for rating-curve calibration, plus Water Temp vs. Air Temp.")
             return
-        ok_df["loc"] = pd.to_datetime(ok_df["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
         c1, c2 = st.columns(2)
         with c1:
-            fig_cal = make_subplots(specs=[[{"secondary_y": True}]])
-            fig_cal.add_trace(go.Scatter(x=ok_df["loc"], y=ok_df["stream_stage_ft"], mode="lines+markers",
-                                         line=dict(color="#0284c7", width=2.2), name="Observed Stage (ft)"), secondary_y=False)
-            h_df = (hydro_bundle or {}).get("hist_hydro_df", pd.DataFrame())
-            if not h_df.empty:
-                h72 = h_df.tail(72).copy()
-                h72["loc"] = pd.to_datetime(h72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
-                fig_cal.add_trace(go.Scatter(x=h72["loc"], y=h72["discharge_index_cfs"], mode="lines",
-                                             line=dict(color="#10b981", width=1.8, dash="dash"), name="Modeled Creek Q (CFS)"), secondary_y=True)
-            fig_cal.update_yaxes(title_text="Observed Stage (ft)", gridcolor=GRID_RGBA, secondary_y=False)
-            fig_cal.update_yaxes(title_text="Modeled Discharge (CFS)", tickmode="auto", showgrid=False, secondary_y=True)
-            fig_cal.update_layout(title="Observed Stage vs. Modeled Discharge", height=320, margin=dict(t=42, b=30, l=45, r=45),
-                                  hovermode="x unified", plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
-                                  legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))
-            st.plotly_chart(fig_cal, width="stretch")
+            if stage_df.empty:
+                st.info("Awaiting Old Bathhouse Footbridge radar (EM410-RDL) stage telemetry for rating-curve calibration.")
+            else:
+                stage_df["loc"] = pd.to_datetime(stage_df["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
+                fig_cal = make_subplots(specs=[[{"secondary_y": True}]])
+                fig_cal.add_trace(go.Scatter(x=stage_df["loc"], y=stage_df["stream_stage_ft"], mode="lines+markers",
+                                             line=dict(color="#0284c7", width=2.2), name="Observed Stage (ft)"), secondary_y=False)
+                h_df = (hydro_bundle or {}).get("hist_hydro_df", pd.DataFrame())
+                if not h_df.empty:
+                    h72 = h_df.tail(72).copy()
+                    h72["loc"] = pd.to_datetime(h72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
+                    fig_cal.add_trace(go.Scatter(x=h72["loc"], y=h72["discharge_index_cfs"], mode="lines",
+                                                 line=dict(color="#10b981", width=1.8, dash="dash"), name="Modeled Creek Q (CFS)"), secondary_y=True)
+                fig_cal.update_yaxes(title_text="Observed Stage (ft)", gridcolor=GRID_RGBA, secondary_y=False)
+                fig_cal.update_yaxes(title_text="Modeled Discharge (CFS)", tickmode="auto", showgrid=False, secondary_y=True)
+                fig_cal.update_layout(title="Observed Stage vs. Modeled Discharge", height=320, margin=dict(t=42, b=30, l=45, r=45),
+                                      hovermode="x unified", plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
+                                      legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))
+                st.plotly_chart(fig_cal, width="stretch")
         with c2:
-            fig_eco = go.Figure()
-            if ok_df["water_temp_c"].notna().any():
-                fig_eco.add_trace(go.Scatter(x=ok_df["loc"], y=ok_df["water_temp_c"], mode="lines",
+            if temp_df.empty:
+                st.info("Awaiting Old Bathhouse Footbridge PT100 (EM500-PT100) water temperature telemetry.")
+            else:
+                temp_df["loc"] = pd.to_datetime(temp_df["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
+                fig_eco = go.Figure()
+                fig_eco.add_trace(go.Scatter(x=temp_df["loc"], y=temp_df["water_temp_c"], mode="lines",
                                              line=dict(color="#0ea5e9", width=2.2), name="Creek Water Temp (°C)"))
-            if obs_df is not None and not obs_df.empty:
-                o72 = obs_df.head(72).copy()
-                o72["loc"] = pd.to_datetime(o72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
-                fig_eco.add_trace(go.Scatter(x=o72["loc"], y=o72["temp_c"], mode="lines",
-                                             line=dict(color="#ea580c", width=1.6, dash="dot"), name="Stone Office Air Temp (°C)"))
-            fig_eco.update_yaxes(title_text="Temperature (°C)", gridcolor=GRID_RGBA)
-            fig_eco.update_layout(title="Stream Thermal Buffering (Water vs. Air °C)", height=320, margin=dict(t=42, b=30, l=45, r=35),
-                                  hovermode="x unified", plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
-                                  legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))
-            st.plotly_chart(fig_eco, width="stretch")
+                if obs_df is not None and not obs_df.empty:
+                    o72 = obs_df.head(72).copy()
+                    o72["loc"] = pd.to_datetime(o72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
+                    fig_eco.add_trace(go.Scatter(x=o72["loc"], y=o72["temp_c"], mode="lines",
+                                                 line=dict(color="#ea580c", width=1.6, dash="dot"), name="Stone Office Air Temp (°C)"))
+                fig_eco.update_yaxes(title_text="Temperature (°C)", gridcolor=GRID_RGBA)
+                fig_eco.update_layout(title="Stream Thermal Buffering (Water vs. Air °C)", height=320, margin=dict(t=42, b=30, l=45, r=35),
+                                      hovermode="x unified", plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
+                                      legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0))
+                st.plotly_chart(fig_eco, width="stretch")
