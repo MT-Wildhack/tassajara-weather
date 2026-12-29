@@ -170,6 +170,49 @@ def _get_runtime_setting(key: str, default: str = "") -> str:
 
 
 TZMC_DB_MODE = _get_runtime_setting("TZMC_DB_MODE", "local").lower()
+CREEK_SYNC_JSON = Path("data/creek_gauge_sync.json")
+OVERLAY_DB_PATH = Path("/tmp/tassajara_overlay/tassajara_weather.db")
+
+
+def _ensure_creek_git_overlay(base_db: str = "tassajara_weather.db") -> str:
+    """Merges 15-min data/creek_gauge_sync.json onto an isolated /tmp DB copy on Streamlit Cloud."""
+    if TZMC_DB_MODE != "local" or os.getenv("TZMC_LOCAL_WAL", "0") == "1":
+        return base_db
+    base_p = Path(base_db)
+    if not (base_p.exists() and CREEK_SYNC_JSON.exists()):
+        return base_db
+    try:
+        import shutil
+        import tempfile
+        import sync_creek_gauge_to_git
+
+        b_st = base_p.stat()
+        j_st = CREEK_SYNC_JSON.stat()
+        stamp = f"{b_st.st_mtime_ns}:{b_st.st_size}:{j_st.st_mtime_ns}:{j_st.st_size}"
+        stamp_p = OVERLAY_DB_PATH.with_name(".overlay.stamp")
+        if (
+            OVERLAY_DB_PATH.exists()
+            and stamp_p.exists()
+            and stamp_p.read_text(encoding="utf-8").strip() == stamp
+        ):
+            return str(OVERLAY_DB_PATH)
+
+        OVERLAY_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix="tzmc_ovl_", suffix=".db", dir=str(OVERLAY_DB_PATH.parent))
+        os.close(fd)
+        tmp_db = Path(tmp_name)
+        try:
+            shutil.copy2(base_p, tmp_db)
+            sync_creek_gauge_to_git.merge_into_db(str(tmp_db), CREEK_SYNC_JSON)
+            os.replace(tmp_db, OVERLAY_DB_PATH)
+            stamp_p.write_text(stamp, encoding="utf-8")
+        finally:
+            tmp_db.unlink(missing_ok=True)
+        return str(OVERLAY_DB_PATH)
+    except Exception:
+        return base_db
+
+
 if TZMC_DB_MODE == "r2":
     for _r2_key in ("R2_ACCOUNT_ID", "R2_BUCKET_NAME", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
         _v = _get_runtime_setting(_r2_key, "")
@@ -178,7 +221,7 @@ if TZMC_DB_MODE == "r2":
     DB_PATH = "/tmp/tassajara_r2/tassajara_weather.db"
     MODEL_PATH = Path("/tmp/tassajara_r2/tassajara_mos_v1.joblib")
 else:
-    DB_PATH = "tassajara_weather.db"
+    DB_PATH = _ensure_creek_git_overlay("tassajara_weather.db")
     MODEL_PATH = Path("models/tassajara_mos_v1.joblib")
 
 
@@ -1127,6 +1170,9 @@ def load_all_dashboard_data():
             r2_sync.ensure_fresh_local_db()
         except Exception:
             pass
+    else:
+        global DB_PATH
+        DB_PATH = _ensure_creek_git_overlay("tassajara_weather.db")
     now_hour_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     now_hour_iso = now_hour_utc.isoformat()
 

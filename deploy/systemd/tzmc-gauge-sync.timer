@@ -1,8 +1,8 @@
 [Unit]
-Description=Sync Creek Gauge JSON to GitHub hourly at :02 (before :05 Actions merge)
+Description=Sync Creek Gauge JSON to GitHub every 15 minutes (:02/:17/:32/:47)
 
 [Timer]
-OnCalendar=*:02:00
+OnCalendar=*:02,17,32,47:00
 Persistent=true
 
 [Install]
