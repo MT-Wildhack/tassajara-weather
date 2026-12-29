@@ -266,8 +266,7 @@ def render_everyday_creek_section(
     obs_df: pd.DataFrame,
     now_hour_utc: datetime,
 ) -> None:
-    """View 1 (Everyday): Creek Height & Water Temperature cards + 72-hour graphic."""
-    st.subheader("Tassajara Creek Height & Water Temperature (Past 72 Hours)")
+    """View 1 (Everyday): Catchment Rain/Soil Wetness (pre-install) or Live Creek Stage & Water Temp."""
     cb = creek_bundle or {}
     bl = _baselines(cb.get("landmarks_cfg") or {})
     latest_ok = cb.get("latest_ok")
@@ -276,57 +275,75 @@ def render_everyday_creek_section(
     s = (hydro_bundle or {}).get("summary", {})
     rain_24_in = float(s.get("precip_24hr_in", 0.0))
     api_in = float(s.get("api_in", 0.0))
+    runoff_pct = float(s.get("runoff_coeff_pct", 5.0))
     wytd_in = float(cb.get("wytd_in", 0.0))
 
+    t_end = pd.Timestamp(now_hour_utc).tz_convert(LOCAL_TZ)
+    t_start = t_end - pd.Timedelta(hours=72)
+    o72 = pd.DataFrame()
+    if obs_df is not None and not obs_df.empty and "valid_time_utc" in obs_df.columns:
+        tmp = obs_df.head(96).copy()
+        tmp["loc"] = pd.to_datetime(tmp["valid_time_utc"], utc=True, errors="coerce").dt.tz_convert(LOCAL_TZ)
+        tmp = tmp[tmp["loc"].notna() & (tmp["loc"] >= t_start)].sort_values("loc")
+        if not tmp.empty:
+            tmp["r_in"] = (
+                pd.to_numeric(tmp["precip_1hr_mm"], errors="coerce").fillna(0.0).clip(lower=0.0) / 25.4
+                if "precip_1hr_mm" in tmp.columns else 0.0
+            )
+            tmp["cum_in"] = tmp["r_in"].cumsum().round(2)
+            o72 = tmp
+    rain_72_in = round(float(o72["r_in"].sum()), 2) if not o72.empty else float(s.get("precip_72hr_in", 0.0))
+    peak_1h_in = round(float(o72["r_in"].max()), 2) if not o72.empty else 0.0
+
+    st.subheader(
+        "Tassajara Catchment Rain & Soil Wetness (Past 72 Hours)"
+        if latest_ok is None
+        else "Tassajara Creek Height & Water Temperature (Past 72 Hours)"
+    )
+
     if latest_ok is None:
-        soil_lbl = (
-            "Dry Canyon Soil" if api_in < 1.0
-            else ("Priming / Damp Soil" if api_in < 2.0
-                  else ("Saturated Soil — Quick Creek Response" if api_in >= 3.5 else "Wet Canyon Soil"))
-        )
+        soil_lbl = "Dry" if api_in < 1.0 else ("Priming" if api_in < 2.0 else ("Wet" if api_in < 3.5 else "Saturated"))
+        sm = bl["slide_in"]
+        wytd_delta = f'Above {sm:.0f}" slide-season mark' if wytd_in >= sm else f'{sm - wytd_in:.2f}" below {sm:.0f}" slide mark'
         c1, c2, c3 = st.columns(3)
         c1.metric(
-            "Creek Height (Footbridge)", "Pre-Commissioning", "Awaiting Old Bathhouse mount",
+            "Stone Office Rain (Past 72h)", f"{rain_72_in:.2f} in", f'Peak 1h: {peak_1h_in:.2f}"/hr',
             delta_color="off",
-            help="Live creek water level measured by the 60 GHz non-contact radar on the Old Bathhouse Footbridge (updates every 15 min; 5 min during storms).",
+            help="Observed Stone Office tipping-bucket rainfall over the past 72 hours, with peak hourly intensity.",
         )
         c2.metric(
-            "Catchment Soil Condition", soil_lbl, f"Past 24h Stone Office Rain: {rain_24_in:.2f} in",
+            "Catchment Soil Wetness (30d API)", soil_lbl, f'30d API: {api_in:.2f}" · Runoff C: {runoff_pct:.0f}%',
             delta_color="off",
-            help="Plain-language summary of canyon hillside wetness based on the past 30 days of rainfall.",
+            help=(
+                f'30-day decayed Antecedent Precipitation Index (API) tracking catchment soil moisture across Tassajara Canyon (current: **{api_in:.2f}"**).  \n'
+                '**Scale:** **< 1.0"** Dry • **1.0–2.0"** Priming • **2.0–3.5"** Wet (muddy road, faster runoff) • **≥ 3.5"** Saturated (high runoff fraction, road-cut slipouts).'
+            ),
         )
         c3.metric(
-            "Water-Year Rain (Since Oct 1)", f"{wytd_in:.2f} in", f"Slide-season mark: {bl['slide_in']:.0f} in",
+            "Water-Year Rain (Since Oct 1)", f"{wytd_in:.2f} in", wytd_delta,
             delta_color="off",
             help="Cumulative Stone Office rain since Oct 1. In the Santa Lucia Mountains, ~10 in typically primes hillsides for winter slides and faster creek response.",
         )
     else:
         stage_ft = float(latest_ok.get("stream_stage_ft") or 0.0)
         rise_ft_hr = float(latest_ok.get("rate_of_rise_m_hr") or 0.0) * FT_PER_M
+        lm_band = "Baseflow"
+        for lm in sorted(landmarks, key=lambda x: float(x.get("stage_ft") or 0.0)):
+            if stage_ft >= float(lm.get("stage_ft") or 0.0):
+                lm_band = str(lm.get("label") or "").replace(" (Placeholder)", "").strip() or lm_band
         wt_info = _water_temp_metrics(gdf, latest_ok)
         wtemp_str = f"{wt_info['wt_f']:.1f} °F ({wt_info['wt_c']:.1f} °C)" if wt_info["wt_c"] is not None else "Awaiting PT100"
         wtemp_sub = (
             f"3h change: {wt_info['delta_3h_f']:+.1f} °F ({wt_info['delta_3h_c']:+.1f} °C)"
-            if wt_info["delta_3h_c"] is not None
-            else "PT100 Probe (15-min)"
+            if wt_info["delta_3h_c"] is not None else "PT100 Probe (15-min)"
         )
         c1, c2, c3 = st.columns(3)
-        c1.metric(
-            "Observed Creek Height", f"{stage_ft:.2f} ft", f"Trend: {rise_ft_hr:+.2f} ft/hr",
-            delta_color="off",
-            help="Observed water height at the Old Bathhouse Footbridge (15-min baseline; 5-min during rising water).",
-        )
-        c2.metric(
-            "Creek Water Temperature", wtemp_str, wtemp_sub,
-            delta_color="off",
-            help="Direct Tassajara Creek water temperature from the submerged PT100 probe at the Old Bathhouse Footbridge, with 3-hour change to track storm runoff pulses.",
-        )
-        c3.metric(
-            "Stone Office Rain (Past 24h)", f"{rain_24_in:.2f} in", f"Oct 1 WYTD: {wytd_in:.2f} in",
-            delta_color="off",
-            help="Rolling 24-hour Stone Office rainfall alongside cumulative Water-Year rainfall since October 1.",
-        )
-
+        c1.metric("Observed Creek Height", f"{stage_ft:.2f} ft", f"{lm_band} · {rise_ft_hr:+.2f} ft/hr", delta_color="off",
+                  help="Observed water height at the Old Bathhouse Footbridge (15-min baseline; 5-min during rising water).")
+        c2.metric("Creek Water Temperature", wtemp_str, wtemp_sub, delta_color="off",
+                  help="Direct Tassajara Creek water temperature from the submerged PT100 probe at the Old Bathhouse Footbridge, with 3-hour change to track storm runoff pulses.")
+        c3.metric("Stone Office Rain (Past 24h)", f"{rain_24_in:.2f} in", f"Oct 1 WYTD: {wytd_in:.2f} in", delta_color="off",
+                  help="Rolling 24-hour Stone Office rainfall alongside cumulative Water-Year rainfall since October 1.")
     ok_df = gdf[(gdf["qc_flag"] == "OK") & gdf["stream_stage_ft"].notna()].copy() if not gdf.empty else pd.DataFrame()
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     if not ok_df.empty:
@@ -339,8 +356,14 @@ def render_everyday_creek_section(
             ),
             secondary_y=False,
         )
+        wt_range = None
         if ok_df["water_temp_c"].notna().any():
             wt_f = (pd.to_numeric(ok_df["water_temp_c"], errors="coerce") * 9.0 / 5.0 + 32.0).round(1)
+            wt_valid = wt_f.dropna()
+            if not wt_valid.empty:
+                wt_mid = 0.5 * (float(wt_valid.min()) + float(wt_valid.max()))
+                wt_half = max(5.0, (float(wt_valid.max()) - float(wt_valid.min())) * 0.65)
+                wt_range = [round(wt_mid - wt_half, 1), round(wt_mid + wt_half, 1)]
             fig.add_trace(
                 go.Scatter(
                     x=ok_df["valid_local"], y=wt_f, mode="lines",
@@ -353,41 +376,53 @@ def render_everyday_creek_section(
         for lm in landmarks:
             lm_ft = float(lm.get("stage_ft") or 0.0)
             if lm_ft <= y_top:
+                lm_lbl = str(lm.get("label") or "").replace(" (Placeholder)", "")
                 fig.add_hline(
                     y=lm_ft, line_dash="dot", line_color=lm.get("color", "#64748b"),
-                    annotation_text=f"{lm['label']} ({lm_ft:.1f} ft)", annotation_position="top left",
+                    annotation_text=f"{lm_lbl} ({lm_ft:.1f} ft)", annotation_position="top left",
                     secondary_y=False,
                 )
         fig.update_yaxes(title_text="Creek Height (ft)", range=[0, y_top], gridcolor=GRID_RGBA, secondary_y=False)
-        fig.update_yaxes(title_text="Water Temp (°F)", tickmode="auto", showgrid=False, secondary_y=True)
+        if wt_range is not None:
+            fig.update_yaxes(title_text="Water Temp (°F)", range=wt_range, showgrid=False, secondary_y=True)
+        else:
+            fig.update_yaxes(title_text="Water Temp (°F)", tickmode="auto", showgrid=False, secondary_y=True)
     else:
-        t_end = pd.Timestamp(now_hour_utc).tz_convert(LOCAL_TZ)
-        t_start = t_end - pd.Timedelta(hours=72)
-        fig.add_trace(
-            go.Scatter(x=[t_start, t_end], y=[0.0, 0.0], mode="lines", line=dict(color="rgba(0,0,0,0)"),
-                       showlegend=False, hoverinfo="skip"),
-            secondary_y=False,
-        )
-        rain_ceil = 1.0
-        if obs_df is not None and not obs_df.empty:
-            o72 = obs_df.head(72).copy()
-            o72["loc"] = pd.to_datetime(o72["valid_time_utc"], utc=True).dt.tz_convert(LOCAL_TZ)
-            o72["r_in"] = pd.to_numeric(o72["precip_1hr_mm"], errors="coerce").fillna(0.0) / 25.4
-            rain_ceil = max(1.0, math.ceil(float(o72["r_in"].max()) * 1.25 * 4.0) / 4.0)
+        if not o72.empty:
             fig.add_trace(
                 go.Bar(x=o72["loc"], y=o72["r_in"], name="Stone Office Rain (in/hr)",
-                       marker_color="rgba(16, 185, 129, 0.55)"),
+                       marker_color="rgba(16, 185, 129, 0.72)"),
+                secondary_y=False,
+            )
+            fig.add_trace(
+                go.Scatter(x=o72["loc"], y=o72["cum_in"], mode="lines",
+                           line=dict(color="#0284c7", width=2.4), name="72h Cumulative Rain (in)"),
                 secondary_y=True,
             )
-        fig.add_annotation(
-            x=t_start + pd.Timedelta(hours=36), y=3.0,
-            text="Awaiting Old Bathhouse Footbridge radar & water temp sensors (past 72h local rain shown)",
-            showarrow=False, font=dict(size=12, color="#94a3b8"),
-        )
-        fig.update_yaxes(title_text="Creek Height (ft)", range=[0, 6], gridcolor=GRID_RGBA, secondary_y=False)
+            r_pk, c_pk = float(o72["r_in"].max()), float(o72["cum_in"].max())
+        else:
+            fig.add_trace(
+                go.Scatter(x=[t_start, t_end], y=[0.0, 0.0], mode="lines",
+                           line=dict(color="rgba(0,0,0,0)"), showlegend=False, hoverinfo="skip"),
+                secondary_y=False,
+            )
+            r_pk, c_pk = 0.0, 0.0
+        r_step = 0.1 if r_pk <= 0.35 else (0.25 if r_pk <= 1.1 else 0.5)
+        r_top = max(3.0 * r_step, math.ceil((max(r_pk, 0.05) * 1.25) / r_step) * r_step)
+        c_top = max(0.5, math.ceil(max(c_pk, 0.1) * 1.2 * 2.0) / 2.0)
+        if c_pk <= 0.0:
+            fig.add_annotation(
+                x=t_start + pd.Timedelta(hours=36), y=r_top * 0.5,
+                text="No measurable rainfall recorded at Stone Office in the past 72 hours",
+                showarrow=False, font=dict(size=12, color="#94a3b8"),
+            )
+        fig.update_xaxes(range=[t_start, t_end])
         fig.update_yaxes(
-            title_text="Local Rain (in/hr)", range=[0, rain_ceil],
-            tickmode="linear", tick0=0.0, dtick=0.25 if rain_ceil <= 1.5 else 0.5,
+            title_text="Hourly Rain (in/hr)", range=[0, round(r_top, 2)],
+            tickmode="linear", tick0=0.0, dtick=r_step, gridcolor=GRID_RGBA, secondary_y=False,
+        )
+        fig.update_yaxes(
+            title_text="72h Cumulative (in)", range=[0, round(c_top, 2)],
             showgrid=False, secondary_y=True,
         )
 
@@ -397,7 +432,10 @@ def render_everyday_creek_section(
         legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.0),
     )
     st.plotly_chart(fig, width="stretch")
-
+    if latest_ok is None:
+        st.caption(
+            "Old Bathhouse Footbridge radar stage and PT100 water temperature will appear here automatically once commissioned."
+        )
 
 def _fmt_wet_window(t0_utc: Any, t1_utc: Any) -> Tuple[str, str]:
     """Formats forecast rain start and window in plain 12-hour AM/PM local time."""
