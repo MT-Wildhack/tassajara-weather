@@ -1,8 +1,12 @@
 [Unit]
-Description=TZMC Nightly Online SQLite WAL Backup to Dogfish M.2 2242 SSD (/mnt/backup)
+Description=TZMC Nightly Online SQLite WAL Backup & Cold Parquet Archive (/mnt/backup + R2)
 RequiresMountsFor=/mnt/backup
+After=network-online.target
 
 [Service]
 Type=oneshot
 User=tzmc
+WorkingDirectory=/opt/tassajara-weather/app
+EnvironmentFile=/opt/tassajara-weather/.env
+TimeoutStartSec=300
 ExecStart=/opt/tassajara-weather/app/deploy/backup_sqlite.sh

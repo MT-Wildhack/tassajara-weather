@@ -36,6 +36,12 @@ HOT_MODEL_KEY = "hot/tassajara_mos_v1.joblib"
 HOT_CREEK_KEY = "hot/creek_latest.json"
 HOT_HEARTBEAT_KEY = "hot/heartbeat.json"
 
+CREEK_STATE_KEYS = (
+    "creek_radar_last_utc",
+    "creek_temp_last_utc",
+    "creek_debris_dam_anomaly_json",
+)
+
 COLD_TABLES = {
     "nws_forecasts": ("issue_time_utc", "valid_time_utc"),
     "mos_corrected_forecasts": ("issue_time_utc", "valid_time_utc", "model_version"),
@@ -210,11 +216,26 @@ def push_creek_latest(db_path: str = "tassajara_weather.db", hours: int = 72) ->
             ).fetchall()
         ]
 
+    state: Dict[str, Dict[str, Any]] = {}
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15) as conn:
+            st_rows = conn.execute(
+                "SELECT key, val_text, val_num, updated_utc FROM ingest_state WHERE key IN (?, ?, ?)",
+                CREEK_STATE_KEYS,
+            ).fetchall()
+            state = {
+                r[0]: {"val_text": r[1], "val_num": r[2], "updated_utc": r[3]}
+                for r in st_rows
+            }
+    except Exception:
+        state = {}
+
     payload = {
         "updated_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "host": socket.gethostname(),
         "row_count": len(rows),
         "rows": rows,
+        "state": state,
     }
     client.put_object(
         Bucket=bucket,
@@ -248,7 +269,12 @@ def archive_cold_parquet(
 
     archive_root = Path(local_archive_dir)
     archive_root.mkdir(parents=True, exist_ok=True)
-    client, bucket = get_r2_client() if upload_to_r2 else (None, None)
+    client, bucket = (None, None)
+    if upload_to_r2:
+        try:
+            client, bucket = get_r2_client()
+        except Exception as exc:
+            logger.warning(f"R2 unavailable for cold sync (local Parquet still written): {exc}")
 
     exported_counts: Dict[str, int] = {}
     with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30) as conn:
@@ -286,9 +312,12 @@ def archive_cold_parquet(
                 os.replace(tmp_pq, dest)
 
                 if client and bucket:
-                    r2_key = f"cold/{ym}/{tbl}.parquet"
-                    client.upload_file(str(dest), bucket, r2_key)
-                    logger.info(f"Synced {r2_key} ({len(merged):,} total rows in month shard).")
+                    try:
+                        r2_key = f"cold/{ym}/{tbl}.parquet"
+                        client.upload_file(str(dest), bucket, r2_key)
+                        logger.info(f"Synced {r2_key} ({len(merged):,} total rows in month shard).")
+                    except Exception as exc:
+                        logger.warning(f"R2 cold upload skipped for {ym}/{tbl} (offline-safe): {exc}")
 
     if backup_sqlite_dir:
         bdir = Path(backup_sqlite_dir)
@@ -352,7 +381,8 @@ def _download_gz_db_atomically(client, bucket: str, key: str, dest_db: Path) -> 
 
 def _merge_creek_overlay(db_path: Path, payload: Dict[str, Any]) -> int:
     rows = payload.get("rows") or []
-    if not rows or not db_path.exists():
+    state = payload.get("state") or {}
+    if (not rows and not state) or not db_path.exists():
         return 0
     tuples = [
         (
@@ -370,19 +400,28 @@ def _merge_creek_overlay(db_path: Path, payload: Dict[str, Any]) -> int:
         for r in rows
         if r.get("valid_time_utc")
     ]
-    if not tuples:
-        return 0
     with sqlite3.connect(str(db_path), timeout=15) as conn:
-        conn.executemany(
-            """
-            INSERT OR REPLACE INTO stream_gauge_observations (
-                valid_time_utc, gauge_id, stream_stage_m, stream_stage_ft,
-                rate_of_rise_m_hr, estimated_discharge_cfs, water_temp_c,
-                battery_v, sensor_health, qc_flag
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            tuples,
-        )
+        if tuples:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO stream_gauge_observations (
+                    valid_time_utc, gauge_id, stream_stage_m, stream_stage_ft,
+                    rate_of_rise_m_hr, estimated_discharge_cfs, water_temp_c,
+                    battery_v, sensor_health, qc_flag
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                tuples,
+            )
+        if isinstance(state, dict) and state:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS ingest_state (key TEXT PRIMARY KEY, val_text TEXT, val_num REAL, updated_utc TEXT)"
+            )
+            for k, v in state.items():
+                if k in CREEK_STATE_KEYS and isinstance(v, dict):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ingest_state (key, val_text, val_num, updated_utc) VALUES (?, ?, ?, ?)",
+                        (k, v.get("val_text"), v.get("val_num"), v.get("updated_utc")),
+                    )
         conn.commit()
     return len(tuples)
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=TZMC Hourly Microclimate, MOS & Hydrological Pipeline
+Description=TZMC Hourly Microclimate, MOS & Hydrological Pipeline + R2 Hot Sync
 After=network-online.target
 
 [Service]
@@ -7,4 +7,6 @@ Type=oneshot
 User=tzmc
 WorkingDirectory=/opt/tassajara-weather/app
 EnvironmentFile=/opt/tassajara-weather/.env
+TimeoutStartSec=600
 ExecStart=/usr/bin/flock -n /tmp/tzmc_pipeline.lock /opt/tassajara-weather/app/.venv/bin/python3 run_hourly_mos_pipeline.py
+ExecStartPost=-/usr/bin/flock -n /tmp/tzmc_r2_hot.lock /opt/tassajara-weather/app/.venv/bin/python3 r2_sync.py --push-hot --db /opt/tassajara-weather/app/tassajara_weather.db

@@ -1,0 +1,9 @@
+[Unit]
+Description=Run TZMC Weekly MOS Ensemble Retrain on Sundays at 11:20 UTC
+
+[Timer]
+OnCalendar=Sun *-*-* 11:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=TZMC Weekly MOS Ensemble Retrain, WAL-Safe VACUUM & R2 Model Push
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=tzmc
+WorkingDirectory=/opt/tassajara-weather/app
+EnvironmentFile=/opt/tassajara-weather/.env
+TimeoutStartSec=1200
+ExecStart=/usr/bin/flock -w 300 /tmp/tzmc_pipeline.lock /opt/tassajara-weather/app/.venv/bin/python3 backfill_and_train.py --skip-fetch
+ExecStart=/usr/bin/flock -w 300 /tmp/tzmc_pipeline.lock /opt/tassajara-weather/app/.venv/bin/python3 db_maintenance.py --db /opt/tassajara-weather/app/tassajara_weather.db --vacuum --keep-wal
+ExecStartPost=-/usr/bin/flock -n /tmp/tzmc_r2_hot.lock /opt/tassajara-weather/app/.venv/bin/python3 r2_sync.py --push-hot --push-model --db /opt/tassajara-weather/app/tassajara_weather.db

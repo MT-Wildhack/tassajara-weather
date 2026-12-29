@@ -22,11 +22,16 @@ ENV_ORDER = [
     "WLIP_LOCAL_PORT",
     "UG56_LOCAL_IP",
     "NUCBOX_LOCAL_IP",
+    "TZMC_DB_MODE",
     "TZMC_LOCAL_WAL",
     "TZMC_OFFLINE_TOLERANT",
     "MILESIGHT_WEBHOOK_HOST",
     "MILESIGHT_WEBHOOK_PORT",
     "MILESIGHT_WEBHOOK_TOKEN",
+    "R2_ACCOUNT_ID",
+    "R2_BUCKET_NAME",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
 ]
 
 
@@ -139,6 +144,7 @@ def configure_env(path: Path) -> Dict[str, str]:
         pass
 
     env = parse_env(path)
+    env.setdefault("TZMC_DB_MODE", "local")
     env.setdefault("TZMC_LOCAL_WAL", "1")
     env.setdefault("TZMC_OFFLINE_TOLERANT", "1")
     env.setdefault("MILESIGHT_WEBHOOK_HOST", "0.0.0.0")
@@ -158,6 +164,12 @@ def configure_env(path: Path) -> Dict[str, str]:
         cur_tok = secrets.token_hex(16)
         print("  (Generated a fresh 32-char webhook token; press Enter to accept it.)")
     env["MILESIGHT_WEBHOOK_TOKEN"] = str(prompt_val("MILESIGHT_WEBHOOK_TOKEN", cur_tok, secret=True))
+
+    print("\n  -- Cloudflare R2 Sync (optional now; Enter to skip until R2 bucket is created) --")
+    env["R2_ACCOUNT_ID"] = str(prompt_val("Cloudflare R2 Account ID", env.get("R2_ACCOUNT_ID", ""), allow_clear=True))
+    env["R2_BUCKET_NAME"] = str(prompt_val("Cloudflare R2 Bucket Name", env.get("R2_BUCKET_NAME", "tassajara-weather-data")))
+    env["R2_ACCESS_KEY_ID"] = str(prompt_val("R2 Edge Access Key ID (tzmc-edge-rw)", env.get("R2_ACCESS_KEY_ID", ""), secret=True, allow_clear=True))
+    env["R2_SECRET_ACCESS_KEY"] = str(prompt_val("R2 Edge Secret Access Key (tzmc-edge-rw)", env.get("R2_SECRET_ACCESS_KEY", ""), secret=True, allow_clear=True))
 
     write_env(path, env)
     print(f"Saved {path} with permissions 600.")
@@ -191,8 +203,9 @@ def main() -> None:
         print("2. In UG56-915M Web UI -> Application -> HTTP Integration:")
         print(f"   Uplink URL:    http://{nuc}:{port}/milesight/uplink")
         print(f"   Custom Header: X-TZMC-Token: {env['MILESIGHT_WEBHOOK_TOKEN']}")
-        print("3. Restart services if already running:")
+        print("3. Enable/restart TZMC services and timers:")
         print("   sudo systemctl restart tzmc-stream-gauge.service tzmc-dashboard.service")
+        print("   sudo systemctl enable --now tzmc-pipeline.timer tzmc-gauge-sync.timer tzmc-backup.timer tzmc-retrain.timer")
 
 
 if __name__ == "__main__":

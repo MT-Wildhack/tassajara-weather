@@ -1,8 +1,8 @@
 [Unit]
-Description=Sync Creek Gauge JSON to GitHub every 15 minutes
+Description=Sync Creek Gauge JSON Overlay to Cloudflare R2 every 5 minutes
 
 [Timer]
-OnCalendar=*:00/15:00
+OnCalendar=*:00/5:00
 Persistent=true
 
 [Install]

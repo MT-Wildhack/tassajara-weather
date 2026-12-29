@@ -1,5 +1,5 @@
 [Unit]
-Description=Run TZMC Nightly Backup to Dogfish SSD at 03:15 Local Time
+Description=Run TZMC Nightly Backup & Cold Parquet Archive at 03:15 UTC
 
 [Timer]
 OnCalendar=*-*-* 03:15:00
