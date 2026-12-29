@@ -1256,6 +1256,44 @@ def render_emergency_ops_view(
                 f'</div>',
                 unsafe_allow_html=True,
             )
+            u_pts = usgs.get("stage_series_72h") or []
+            u_df = pd.DataFrame(
+                [(r[0], r[1]) for r in u_pts if isinstance(r, (list, tuple)) and len(r) >= 2],
+                columns=["ts", "ft"],
+            )
+            if not u_df.empty:
+                u_df["loc"] = pd.to_datetime(u_df["ts"], utc=True, errors="coerce").dt.tz_convert(LOCAL_TZ)
+                u_df["ft"] = pd.to_numeric(u_df["ft"], errors="coerce")
+                u_df = u_df.dropna(subset=["loc", "ft"]).sort_values("loc")
+            if len(u_df) >= 2:
+                sp_col = {"blue": "#0284c7", "amber": "#ca9a04", "orange": "#ea580c", "red": "#ef4444"}.get(u_tone, "#0284c7")
+                sp_fill = {"blue": "rgba(2,132,199,0.14)", "amber": "rgba(234,179,8,0.15)",
+                           "orange": "rgba(249,115,22,0.16)", "red": "rgba(239,68,68,0.18)"}.get(u_tone, "rgba(2,132,199,0.14)")
+                v_min, v_max = float(u_df["ft"].min()), float(u_df["ft"].max())
+                pad = max(0.75, (v_max - v_min) * 0.20)
+                y_lo = max(0.0, math.floor((v_min - pad) * 2.0) / 2.0)
+                y_hi = math.ceil((v_max + pad) * 2.0) / 2.0
+                if v_max >= 9.0:
+                    y_hi = max(y_hi, 13.5)
+                fig_u = go.Figure(go.Scatter(
+                    x=u_df["loc"], y=u_df["ft"], mode="lines", fill="tozeroy", fillcolor=sp_fill,
+                    line=dict(color=sp_col, width=2.0),
+                    hovertemplate="%{x|%a %I:%M %p}: <b>%{y:.2f} ft</b><extra></extra>",
+                ))
+                if v_max >= 9.0:
+                    fig_u.add_hline(y=13.0, line_dash="dot", line_color="#ea580c",
+                                    annotation_text="Action (13 ft)", annotation_position="top left",
+                                    annotation_font_size=10)
+                fig_u.update_xaxes(tickformat="%b %d", nticks=4, showgrid=False)
+                fig_u.update_yaxes(range=[y_lo, y_hi], nticks=4, gridcolor=GRID_RGBA)
+                fig_u.update_layout(
+                    title=dict(text="Past 72h Arroyo Seco Stage (ft)", font=dict(size=12), x=0.0, y=0.95),
+                    height=155, margin=dict(t=26, b=22, l=34, r=10), showlegend=False,
+                    hovermode="x", plot_bgcolor=PLOT_BG_RGBA, paper_bgcolor="rgba(0,0,0,0)",
+                )
+                st.plotly_chart(fig_u, width="stretch", config={"displayModeBar": False})
+            else:
+                st.caption("72h Arroyo Seco stage sparkline populates on the next hourly USGS refresh.")
 
         with col_hist:
             if hist_storms:

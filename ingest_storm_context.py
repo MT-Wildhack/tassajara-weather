@@ -85,6 +85,7 @@ def fetch_usgs_arroyo_seco_latest():
     stage_delta_3h_ft = None
     stage_peak_72h_ft = None
     stage_peak_72h_utc = None
+    stage_series_72h = []
     if stage_ft is not None:
         try:
             end_dt = _dt.fromisoformat(obs_utc.replace("Z", "+00:00")) if obs_utc else now_ref.astimezone(_tz.utc)
@@ -108,6 +109,18 @@ def fetch_usgs_arroyo_seco_latest():
                     peak_t, peak_v = end_dt, stage_ft
                 stage_peak_72h_ft = round(peak_v, 2)
                 stage_peak_72h_utc = peak_t.isoformat()
+                hourly_peaks = {}
+                for t_pt, v_pt in sorted(pts, key=lambda x: x[0]):
+                    bk = t_pt.replace(minute=0, second=0, microsecond=0)
+                    if bk not in hourly_peaks or v_pt > hourly_peaks[bk][1]:
+                        hourly_peaks[bk] = (t_pt, v_pt)
+                stage_series_72h = [
+                    [t_pt.strftime("%Y-%m-%dT%H:%MZ"), round(v_pt, 2)]
+                    for _, (t_pt, v_pt) in sorted(hourly_peaks.items())
+                ]
+                end_iso = end_dt.strftime("%Y-%m-%dT%H:%MZ")
+                if not stage_series_72h or stage_series_72h[-1][0] < end_iso:
+                    stage_series_72h.append([end_iso, round(stage_ft, 2)])
         except Exception:
             pass
 
@@ -119,6 +132,7 @@ def fetch_usgs_arroyo_seco_latest():
         "stage_delta_3h_ft": stage_delta_3h_ft,
         "stage_peak_72h_ft": stage_peak_72h_ft,
         "stage_peak_72h_utc": stage_peak_72h_utc,
+        "stage_series_72h": stage_series_72h,
         "observed_utc": obs_utc,
         "fetched_utc": now_ref.isoformat(),
         "status": "OK" if stage_ft is not None else "NoData",
