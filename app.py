@@ -55,6 +55,7 @@ from dashboard_creek_ops import (
     load_creek_and_ops_context,
     render_everyday_creek_section,
     render_emergency_ops_view,
+    render_nws_alerts_bar,
     render_scientific_gauge_calibration,
 )
 
@@ -2717,6 +2718,7 @@ def render_layman_forecast_view(
             is_scientific=False,
             wet_window=wet_window_everyday,
         )
+    render_nws_alerts_bar(creek_bundle)
 
     if not obs_df.empty:
         latest = obs_df.iloc[0]

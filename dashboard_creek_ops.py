@@ -600,6 +600,19 @@ def _format_nws_alert_bar(al: Dict[str, Any]) -> str:
     )
 
 
+def render_nws_alerts_bar(creek_bundle: Optional[Dict[str, Any]]) -> None:
+    """Renders Official NWS Monterey (MTR) active alerts bar or quiet verification caption."""
+    nws_alerts = (creek_bundle or {}).get("nws_alerts") or []
+    if nws_alerts:
+        for al in nws_alerts:
+            st.markdown(_format_nws_alert_bar(al), unsafe_allow_html=True)
+    else:
+        st.caption(
+            f"Official NWS Monterey (MTR) Active Alerts: None active "
+            f"([Verify on weather.gov]({NWS_MTR_POINT_URL}))."
+        )
+
+
 def render_emergency_ops_view(
     obs_df: pd.DataFrame,
     future_fc_df: pd.DataFrame,
@@ -768,15 +781,7 @@ def render_emergency_ops_view(
         unsafe_allow_html=True,
     )
 
-    nws_alerts = (creek_bundle or {}).get("nws_alerts") or []
-    if nws_alerts:
-        for al in nws_alerts:
-            st.markdown(_format_nws_alert_bar(al), unsafe_allow_html=True)
-    else:
-        st.caption(
-            f"Official NWS Monterey (MTR) Active Alerts: None active "
-            f"([Verify on weather.gov]({NWS_MTR_POINT_URL}))."
-        )
+    render_nws_alerts_bar(creek_bundle)
 
     # --- Section 1: Creek Corridor Nowcast (Now–6h) ---
     st.markdown("### Creek Corridor Nowcast (Now–6h)")
@@ -1210,15 +1215,19 @@ def render_emergency_ops_view(
                     "(Jan 2023–mid-2025 missing; *regional estimate). Creek stage unmeasured prior to footbridge radar install."
                 )
 
-        st.markdown(
-            "**External Reference Links (When WAN Online — Not Scraped):** "
-            "[NWS Monterey (MTR) Point Forecast](https://forecast.weather.gov/MapClick.php?lat=36.2337&lon=-121.5501) &bull; "
-            "[CW3E Atmospheric River Scale](https://cw3e.ucsd.edu/arscale/) &bull; "
-            "[CNRFC River & Flash Flood Guidance](https://www.cnrfc.noaa.gov/) &bull; "
-            "[USGS 11151870 Hydrograph](https://waterdata.usgs.gov/monitoring-location/11151870/) &bull; "
-            "[NOAA Arroyo Seco nr Greenfield (11151870)](https://water.noaa.gov/gauges/11151870) &bull; "
-            "[CNRFC Arroyo Seco Forecast (SOLC1)](https://www.cnrfc.noaa.gov/graphicalRVF.php?id=SOLC1)"
-        )
+    st.markdown(
+        '<hr style="margin:14px 0 8px 0;border:none;border-top:1px solid rgba(148,163,184,0.28);">',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        "**External Reference Links (When WAN Online — Not Scraped):** "
+        "[NWS Monterey (MTR) Point Forecast](https://forecast.weather.gov/MapClick.php?lat=36.2337&lon=-121.5501) &bull; "
+        "[CW3E Atmospheric River Scale](https://cw3e.ucsd.edu/arscale/) &bull; "
+        "[CNRFC River & Flash Flood Guidance](https://www.cnrfc.noaa.gov/) &bull; "
+        "[USGS 11151870 Hydrograph](https://waterdata.usgs.gov/monitoring-location/11151870/) &bull; "
+        "[NOAA Arroyo Seco nr Greenfield (11151870)](https://water.noaa.gov/gauges/11151870) &bull; "
+        "[CNRFC Arroyo Seco Forecast (SOLC1)](https://www.cnrfc.noaa.gov/graphicalRVF.php?id=SOLC1)"
+    )
 
 
 def render_scientific_gauge_calibration(
