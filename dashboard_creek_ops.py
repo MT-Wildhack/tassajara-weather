@@ -717,10 +717,50 @@ def render_emergency_ops_view(
         if not wet_rows.empty:
             wet_start, wet_window = _fmt_wet_window(wet_rows.iloc[0]["valid_time_utc"], wet_rows.iloc[-1]["valid_time_utc"])
 
-    i15_in = float((state.get("stone_office_i15_mm") or {}).get("num") or 0.0) / 25.4
-    i60_in = float((state.get("stone_office_i60_mm") or {}).get("num") or 0.0) / 25.4
-    ch_r = float(ref_dict.get("CHWC1", {}).get("precip_1hr_mm") or 0.0) / 25.4
-    vt_r = float(ref_dict.get("VTCC1", {}).get("precip_1hr_mm") or 0.0) / 25.4
+    st_i15 = state.get("stone_office_i15_mm") or {}
+    st_i60 = state.get("stone_office_i60_mm") or {}
+    st_i15_age = _age_minutes(st_i15.get("updated_utc"), now_utc)
+    st_i60_age = _age_minutes(st_i60.get("updated_utc"), now_utc)
+    i15_mm = float(st_i15["num"]) if (st_i15.get("num") is not None and (st_i15_age is None or st_i15_age <= 75.0)) else None
+    i60_mm = float(st_i60["num"]) if (st_i60.get("num") is not None and (st_i60_age is None or st_i60_age <= 75.0)) else None
+
+    obs_1h_mm = None
+    if obs_df is not None and not obs_df.empty:
+        r0 = obs_df.iloc[0]
+        ts0 = r0.get("exact_obs_time_utc") if pd.notna(r0.get("exact_obs_time_utc")) else r0.get("valid_time_utc")
+        age0 = _age_minutes(str(ts0) if pd.notna(ts0) else None, now_utc)
+        if age0 is None or age0 <= 90.0:
+            live_i15 = float(r0["precip_15min_mm"]) if ("precip_15min_mm" in obs_df.columns and pd.notna(r0.get("precip_15min_mm"))) else None
+            live_i60 = float(r0["precip_60min_mm"]) if ("precip_60min_mm" in obs_df.columns and pd.notna(r0.get("precip_60min_mm"))) else None
+            if live_i15 is not None and (i15_mm is None or (age0 is not None and st_i15_age is not None and age0 < st_i15_age) or live_i15 > i15_mm):
+                i15_mm = live_i15
+            if live_i60 is not None and (i60_mm is None or (age0 is not None and st_i60_age is not None and age0 < st_i60_age) or live_i60 > i60_mm):
+                i60_mm = live_i60
+            p0 = float(r0.get("precip_1hr_mm") or 0.0) if pd.notna(r0.get("precip_1hr_mm")) else 0.0
+            obs_1h_mm = p0
+            if p0 <= 0.0 and len(obs_df) > 1 and now_utc.minute < 15:
+                r1 = obs_df.iloc[1]
+                age1 = _age_minutes(str(r1.get("valid_time_utc") or ""), now_utc)
+                if age1 is not None and age1 <= 90.0 and pd.notna(r1.get("precip_1hr_mm")):
+                    obs_1h_mm = max(p0, float(r1["precip_1hr_mm"]))
+
+    i15_avail = i15_mm is not None
+    i15_in = max(0.0, i15_mm) / 25.4 if i15_avail else 0.0
+    if i60_mm is not None and obs_1h_mm is not None:
+        i60_in, i60_src = max(0.0, i60_mm, obs_1h_mm) / 25.4, "rolling 60-min / live Stone Office"
+    elif i60_mm is not None:
+        i60_in, i60_src = max(0.0, i60_mm) / 25.4, "rolling 60-min"
+    elif obs_1h_mm is not None:
+        i60_in, i60_src = max(0.0, obs_1h_mm) / 25.4, "latest Stone Office hourly bucket"
+    else:
+        i60_in, i60_src = 0.0, "awaiting telemetry"
+
+    ch_on_r = bool(ref_dict.get("CHWC1", {}).get("online"))
+    vt_on_r = bool(ref_dict.get("VTCC1", {}).get("online"))
+    ch_r = float(ref_dict.get("CHWC1", {}).get("precip_1hr_mm") or 0.0) / 25.4 if ch_on_r else 0.0
+    vt_r = float(ref_dict.get("VTCC1", {}).get("precip_1hr_mm") or 0.0) / 25.4 if vt_on_r else 0.0
+    ch_lbl = f'{ch_r:.2f}"' if ch_on_r else "Stale"
+    vt_lbl = f'{vt_r:.2f}"' if vt_on_r else "Stale"
     max_1h_in = max(i60_in, ch_r, vt_r)
 
     ffg = (creek_bundle or {}).get("cnrfc_ffg") or {}
@@ -918,27 +958,33 @@ def render_emergency_ops_view(
 
     i15_pct = (i15_in / bl["i15_trig"]) * 100.0
     h1_pct = (max_1h_in / ffg_1h) * 100.0
-    if i15_in >= bl["i15_trig"]:
+    if i15_avail and i15_in >= bl["i15_trig"]:
         a3_delta, a3_tone = f"Debris trigger · Crest {max(ch_r, vt_r):.2f}\"", "red"
     elif max_1h_in >= ffg_1h:
-        a3_delta, a3_tone = f"1h FFG hit · CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "red"
+        a3_delta, a3_tone = f"1h FFG hit · CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "red"
     elif max_1h_in >= bl["i60_trig"]:
-        a3_delta, a3_tone = f"Heavy 1h · CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "orange"
-    elif i15_in >= 0.15 or max_1h_in >= 0.25:
-        a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "amber"
+        a3_delta, a3_tone = f"Heavy 1h · CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "orange"
+    elif (i15_avail and i15_in >= 0.15) or max_1h_in >= 0.25:
+        a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "amber"
     else:
-        a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_r:.2f}\" | VTCC1 {vt_r:.2f}\"", "neutral"
+        a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "neutral"
 
+    i15_disp = f'{i15_in:.2f}"' if i15_avail else "—"
+    i15_help = (
+        f"Canyon I15 is **{i15_pct:.0f}%** of {bl['i15_trig']:.2f}\" debris-flow trigger"
+        if i15_avail
+        else f"Canyon I15 awaiting 15-min telemetry (debris-flow trigger: {bl['i15_trig']:.2f}\"/15m)"
+    )
     with a3:
         with st.container(key=f"storm_tone_{a3_tone}_a3"):
             st.metric(
                 "Short-Term Rain (I15 / I60)",
-                f"{i15_in:.2f}\" / {i60_in:.2f}\"",
+                f'{i15_disp} / {i60_in:.2f}"',
                 a3_delta,
                 delta_color="off",
                 help=(
-                    f"Rolling 15-min (I15) and 60-min (I60) Stone Office rain + live ridge gauges (`CHWC1`, `VTCC1`).  \n"
-                    f"**Live thresholds:** Canyon I15 is **{i15_pct:.0f}%** of {bl['i15_trig']:.2f}\" debris-flow trigger; "
+                    f"15-min (I15) and 60-min (I60: {i60_src}) Stone Office rain + live ridge gauges (`CHWC1`, `VTCC1`).  \n"
+                    f"**Live thresholds:** {i15_help}; "
                     f"peak 1h ({max_1h_in:.2f}\") is **{h1_pct:.0f}%** of {ffg_1h:.2f}\" 1h FFG.  \n"
                     f"Ridge rain often leads canyon creek response by **1–3 hrs**."
                 ),

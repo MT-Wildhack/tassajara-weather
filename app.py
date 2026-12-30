@@ -1717,6 +1717,14 @@ def load_all_dashboard_data():
                 ),
                 "pressure_trend_3hr_hpa": round(ptrend_live, 2),
                 "precip_1hr_mm": round(rain_1h_live, 3),
+                "precip_15min_mm": round(max(
+                    safe_float(live_obs.get("precip_15min_mm"), 0.0),
+                    safe_float(live_obs.get("precip_rate_mm_hr"), 0.0) * 0.25,
+                ), 3),
+                "precip_60min_mm": round(max(
+                    safe_float(live_obs.get("precip_60min_mm"), 0.0),
+                    rain_1h_live,
+                ), 3),
                 "solar_rad_wm2": live_obs.get("solar_rad_wm2"),
                 "uv_index": live_obs.get("uv_index"),
                 "qc_flag": "OK",

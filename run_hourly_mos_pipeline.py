@@ -235,8 +235,12 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
             _set_state(conn, "last_console_rain_year_mm", obs_hour_iso, raw_console_year_mm, obs_hour_iso)
         _set_state(conn, "last_obs_hour_iso", obs_hour_iso, None, obs_hour_iso)
         _set_state(conn, "stone_office_telemetry_source", str(tass_obs.get("telemetry_source") or "WL_CLOUD"), None, obs_hour_iso)
-        _set_state(conn, "stone_office_i15_mm", None, clean_num(tass_obs.get("precip_15min_mm"), 0.0), obs_hour_iso)
-        _set_state(conn, "stone_office_i60_mm", None, clean_num(tass_obs.get("precip_60min_mm"), cur_hr_rain), obs_hour_iso)
+        _i15_raw = clean_num(tass_obs.get("precip_15min_mm"), 0.0) or 0.0
+        _i15_rate = round((clean_num(tass_obs.get("precip_rate_mm_hr"), 0.0) or 0.0) * 0.25, 3)
+        _i15_val = round(max(_i15_raw, _i15_rate), 3)
+        _i60_val = round(max(clean_num(tass_obs.get("precip_60min_mm"), 0.0) or 0.0, cur_hr_rain), 3)
+        _set_state(conn, "stone_office_i15_mm", None, _i15_val, obs_hour_iso)
+        _set_state(conn, "stone_office_i60_mm", None, _i60_val, obs_hour_iso)
 
         cur_wspd = max(hist_hr_wspd, clean_num(tass_obs.get("wind_speed_ms"), 0.0) or 0.0)
         cur_wgst = max(hist_hr_wgst, cur_wspd, clean_num(tass_obs.get("wind_gust_ms"), 0.0) or 0.0)

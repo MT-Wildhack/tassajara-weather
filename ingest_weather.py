@@ -477,6 +477,22 @@ class WeatherLinkV2Client:
             if r15 is None:
                 c15 = first_not_none(latest.get("rainfall_last_15_min_clicks"), latest.get("rainfall_last_15_min"))
                 r15 = float(c15) * 0.254 if c15 is not None else None
+            if r15 is None:
+                rate_mm = first_not_none(
+                    latest.get("rain_rate_last_mm"),
+                    latest.get("rain_rate_mm"),
+                    in_to_mm(first_not_none(latest.get("rain_rate_last_in"), latest.get("rain_rate_in"))),
+                )
+                if rate_mm is None:
+                    rc = first_not_none(
+                        latest.get("rain_rate_last_clicks"),
+                        latest.get("rain_rate_last"),
+                        latest.get("rain_rate_clicks"),
+                        latest.get("rain_rate"),
+                    )
+                    rate_mm = float(rc) * 0.254 if rc is not None else None
+                if rate_mm is not None and float(rate_mm) > 0.0:
+                    r15 = float(rate_mm) * 0.25
             if r15 is not None:
                 parsed["precip_15min_mm"] = max(parsed["precip_15min_mm"], round(float(r15), 3))
 
