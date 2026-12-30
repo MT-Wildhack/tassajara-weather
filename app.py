@@ -2468,7 +2468,7 @@ def render_hydro_risk_section(
                     y=h_sub["discharge_index_cfs"],
                     mode="lines",
                     line=dict(color="#059669", width=2.3),
-                    name="Obs Creek Q (CFS)",
+                    name="Est Creek Q (CFS)",
                 ),
                 row=2,
                 col=1,
@@ -2478,7 +2478,7 @@ def render_hydro_risk_section(
                 go.Bar(
                     x=h_sub["valid_local"],
                     y=(h_sub["runoff_mm_hr"] / MM_PER_INCH).round(3),
-                    name="Obs Runoff (in/hr)",
+                    name="Est Runoff (in/hr)",
                     marker_color="#10b981",
                     opacity=0.70,
                 ),
@@ -2625,6 +2625,7 @@ def render_hydro_risk_section(
 
         divider_local = pd.Timestamp(now_hour_utc).tz_convert(LOCAL_TZ)
         for r_i in (1, 2):
+            v_kw = dict(annotation_text="Now", annotation_position="top left", annotation_font_size=10) if r_i == 1 else {}
             fig_hydro.add_vline(
                 x=divider_local,
                 line_width=1.4,
@@ -2632,6 +2633,7 @@ def render_hydro_risk_section(
                 line_color=DIVIDER_LINE_RGBA,
                 row=r_i,
                 col=1,
+                **v_kw,
             )
 
         fig_hydro.update_yaxes(
@@ -2676,12 +2678,14 @@ def render_hydro_risk_section(
             col=1,
             secondary_y=True,
         )
-        fig_hydro.update_xaxes(gridcolor=GRID_RGBA, row=1, col=1)
-        fig_hydro.update_xaxes(gridcolor=GRID_RGBA, row=2, col=1)
+        fig_hydro.update_xaxes(gridcolor=GRID_RGBA, hoverformat="%a %b %d, %I:%M %p", row=1, col=1)
+        fig_hydro.update_xaxes(gridcolor=GRID_RGBA, hoverformat="%a %b %d, %I:%M %p", row=2, col=1)
         fig_hydro.update_layout(
             height=600,
             margin=dict(t=45, b=115, l=50, r=55),
             hovermode="x unified",
+            hoverdistance=2,
+            hoverlabel=dict(namelength=-1),
             plot_bgcolor=PLOT_BG_RGBA,
             paper_bgcolor="rgba(0,0,0,0)",
             legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0.0),
