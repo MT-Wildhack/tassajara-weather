@@ -387,6 +387,9 @@ class TassajaraMOSCorrector:
         self.oof_predictions_df = None
 
     def _fit_hydro_models(self, X_tr: pd.DataFrame, y_p_tr: pd.Series):
+        valid_mask = y_p_tr.notna().to_numpy()
+        X_tr = X_tr.iloc[valid_mask].reset_index(drop=True)
+        y_p_tr = y_p_tr.iloc[valid_mask].reset_index(drop=True)
         y_wet = (y_p_tr >= TIPPING_BUCKET_MM).astype(int)
         if int(y_wet.sum()) < 30 or len(np.unique(y_wet)) < 2:
             return None, None, None, 1.0
@@ -564,8 +567,12 @@ class TassajaraMOSCorrector:
         X = engineer_mos_features(df_sorted)
         self.feature_names = list(X.columns)
         y_err = df_sorted["actual_temp_c"] - df_sorted["nws_temp_c"]
-        y_precip = _num_series(df_sorted, "actual_precip_mm", 0.0).clip(lower=0.0)
-        y_wet = (y_precip >= TIPPING_BUCKET_MM).astype(int)
+        y_precip = (
+            pd.to_numeric(df_sorted["actual_precip_mm"], errors="coerce").clip(lower=0.0)
+            if "actual_precip_mm" in df_sorted.columns
+            else pd.Series(np.nan, index=df_sorted.index, dtype=float)
+        )
+        y_wet = (y_precip >= TIPPING_BUCKET_MM).fillna(False).astype(int)
 
         # 1. Standardized Newey-West HAC OLS Baseline (explicit collinearity pruning)
         X_ols = build_well_conditioned_ols_matrix(X)
@@ -639,15 +646,18 @@ class TassajaraMOSCorrector:
             raw_mae_list.append(mean_absolute_error(actual_te, raw_fc_te))
             mos_mae_list.append(mean_absolute_error(actual_te, mos_fc_te))
 
-            # Out-of-fold hydrological validation
+            # Out-of-fold hydrological validation (skip NULL precip_1hr_mm rows in hydro metrics)
             m_pop_f, m_qpf_f, m_p90_f, smear_f = self._fit_hydro_models(X_tr, y_precip.iloc[train_idx])
             h_oof = self._blend_hydro_predictions(X_te, m_pop_f, m_qpf_f, m_p90_f, duan_smear=smear_f)
-            oof_qpf_true.extend(y_precip.iloc[test_idx].tolist())
-            oof_qpf_raw.extend(X_te["nws_qpf_1hr_mm"].tolist())
-            oof_qpf_mos.extend(h_oof["mos_qpf_mm"].tolist())
-            oof_wet_true.extend(y_wet.iloc[test_idx].tolist())
-            oof_pop_raw.extend((X_te["nws_pop_pct"].values / 100.0).clip(0.0, 1.0).tolist())
-            oof_pop_mos.extend((h_oof["mos_pop_pct"].values / 100.0).clip(0.0, 1.0).tolist())
+            y_precip_te = y_precip.iloc[test_idx]
+            valid_h_te = y_precip_te.notna().to_numpy()
+            if valid_h_te.any():
+                oof_qpf_true.extend(y_precip_te.iloc[valid_h_te].tolist())
+                oof_qpf_raw.extend(X_te["nws_qpf_1hr_mm"].iloc[valid_h_te].tolist())
+                oof_qpf_mos.extend(h_oof["mos_qpf_mm"].iloc[valid_h_te].tolist())
+                oof_wet_true.extend(y_wet.iloc[test_idx].iloc[valid_h_te].tolist())
+                oof_pop_raw.extend((X_te["nws_pop_pct"].iloc[valid_h_te].values / 100.0).clip(0.0, 1.0).tolist())
+                oof_pop_mos.extend((h_oof["mos_pop_pct"].iloc[valid_h_te].values / 100.0).clip(0.0, 1.0).tolist())
 
             fold_df = df_sorted.iloc[test_idx][["issue_time_utc", "valid_time_utc", "nws_temp_c"]].copy()
             fold_df["pred_temp_error_c"] = np.round(pred_err, 2)

@@ -266,7 +266,7 @@ def ensure_schema_and_view(db_path: str = DB_PATH) -> None:
                 o.mslp_hpa AS actual_mslp_hpa,
                 -- LEAK-FREE: barometric tendency at forecast ISSUE time, never target valid_time_utc
                 COALESCE(o_issue.pressure_trend_3hr_hpa, 0.0) AS pressure_trend_3hr_hpa,
-                COALESCE(o.precip_1hr_mm, 0.0) AS actual_precip_mm,
+                o.precip_1hr_mm AS actual_precip_mm,
                 (o.temp_c - COALESCE(f.om_temp_c, f.nws_temp_c)) AS temp_error_c,
                 (o.rh_pct - COALESCE(f.om_rh_pct, f.nws_rh_pct)) AS rh_error_pct,
                 -- CHWC1: Chews Ridge (1,536m Interior Crest)
