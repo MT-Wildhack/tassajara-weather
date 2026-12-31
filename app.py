@@ -3600,9 +3600,12 @@ with st.sidebar:
 
     st.markdown(
         "**Quick Links**\n"
-        "- [NWS Monterey (MTR)](https://www.weather.gov/mtr/)\n"
-        "- [USGS Arroyo Seco Gauge](https://waterdata.usgs.gov/monitoring-location/11152000/)\n"
-        "- [WeatherLink (Station 36966)](https://www.weatherlink.com/)\n"
+        "- [NWS Tassajara Point Forecast](https://forecast.weather.gov/MapClick.php?lat=36.2337&lon=-121.5501)\n"
+        "- [NWS MTR Forecast Discussion (AFD)](https://forecast.weather.gov/product.php?site=mtr&issuedby=MTR&product=AFD)\n"
+        "- [USGS 11151870 (Arroyo Seco nr Greenfield)](https://waterdata.usgs.gov/monitoring-location/USGS-11151870/)\n"
+        "- [CNRFC Arroyo Seco Forecast (SOLC1)](https://www.cnrfc.noaa.gov/graphicalRVF.php?id=SOLC1)\n"
+        "- [CNRFC Flash Flood Guidance](https://www.cnrfc.noaa.gov/flood_guidance.php)\n"
+        "- [CW3E Atmospheric River Scale](https://cw3e.ucsd.edu/arscale/)\n"
         "- [Monterey County Road Closures](https://www.countyofmonterey.gov/residents/alerts-notifications/road-conditions)"
     )
 
