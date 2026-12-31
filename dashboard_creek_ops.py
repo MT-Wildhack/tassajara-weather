@@ -724,7 +724,7 @@ def render_emergency_ops_view(
     i15_mm = float(st_i15["num"]) if (st_i15.get("num") is not None and (st_i15_age is None or st_i15_age <= 75.0)) else None
     i60_mm = float(st_i60["num"]) if (st_i60.get("num") is not None and (st_i60_age is None or st_i60_age <= 75.0)) else None
 
-    obs_1h_mm = None
+    obs_1h_mm, age0 = None, None
     if obs_df is not None and not obs_df.empty:
         r0 = obs_df.iloc[0]
         ts0 = r0.get("exact_obs_time_utc") if pd.notna(r0.get("exact_obs_time_utc")) else r0.get("valid_time_utc")
@@ -745,6 +745,13 @@ def render_emergency_ops_view(
                     obs_1h_mm = max(p0, float(r1["precip_1hr_mm"]))
 
     i15_avail = i15_mm is not None
+    i60_avail = (i60_mm is not None) or (obs_1h_mm is not None)
+    wx_stale_min = age0 if age0 is not None else st_i60_age
+    wx_age_tag = (
+        f"{wx_stale_min / 60.0:.1f}h"
+        if (wx_stale_min is not None and wx_stale_min >= 120.0)
+        else (f"{int(round(wx_stale_min))}m" if wx_stale_min is not None else "offline")
+    )
     i15_in = max(0.0, i15_mm) / 25.4 if i15_avail else 0.0
     if i60_mm is not None and obs_1h_mm is not None:
         i60_in, i60_src = max(0.0, i60_mm, obs_1h_mm) / 25.4, "rolling 60-min / live Stone Office"
@@ -753,7 +760,7 @@ def render_emergency_ops_view(
     elif obs_1h_mm is not None:
         i60_in, i60_src = max(0.0, obs_1h_mm) / 25.4, "latest Stone Office hourly bucket"
     else:
-        i60_in, i60_src = 0.0, "awaiting telemetry"
+        i60_in, i60_src = 0.0, f"stale — {wx_age_tag} old"
 
     ch_on_r = bool(ref_dict.get("CHWC1", {}).get("online"))
     vt_on_r = bool(ref_dict.get("VTCC1", {}).get("online"))
@@ -958,34 +965,45 @@ def render_emergency_ops_view(
 
     i15_pct = (i15_in / bl["i15_trig"]) * 100.0
     h1_pct = (max_1h_in / ffg_1h) * 100.0
+    stale_tag = f"WX Stale ({wx_age_tag})"
     if i15_avail and i15_in >= bl["i15_trig"]:
         a3_delta, a3_tone = f"Debris trigger · Crest {max(ch_r, vt_r):.2f}\"", "red"
     elif max_1h_in >= ffg_1h:
-        a3_delta, a3_tone = f"1h FFG hit · CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "red"
+        lbl_pre = f"1h FFG hit ({stale_tag})" if not i60_avail else "1h FFG hit"
+        a3_delta, a3_tone = f"{lbl_pre} · CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "red"
     elif max_1h_in >= bl["i60_trig"]:
-        a3_delta, a3_tone = f"Heavy 1h · CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "orange"
+        lbl_pre = f"Heavy 1h ({stale_tag})" if not i60_avail else "Heavy 1h"
+        a3_delta, a3_tone = f"{lbl_pre} · CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "orange"
+    elif not i60_avail:
+        a3_delta, a3_tone = f"{stale_tag} · CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "amber"
     elif (i15_avail and i15_in >= 0.15) or max_1h_in >= 0.25:
         a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "amber"
     else:
         a3_delta, a3_tone = f"Crest 1h: CHWC1 {ch_lbl} | VTCC1 {vt_lbl}", "neutral"
 
     i15_disp = f'{i15_in:.2f}"' if i15_avail else "—"
+    i60_disp = f'{i60_in:.2f}"' if i60_avail else "—"
     i15_help = (
         f"Canyon I15 is **{i15_pct:.0f}%** of {bl['i15_trig']:.2f}\" debris-flow trigger"
         if i15_avail
-        else f"Canyon I15 awaiting 15-min telemetry (debris-flow trigger: {bl['i15_trig']:.2f}\"/15m)"
+        else (
+            f"Stone Office telemetry stale (**{wx_age_tag}** old; debris-flow trigger {bl['i15_trig']:.2f}\"/15m)"
+            if not i60_avail
+            else f"Canyon I15 awaiting 15-min telemetry (debris-flow trigger: {bl['i15_trig']:.2f}\"/15m)"
+        )
     )
+    pk_lbl = "crest-only peak 1h" if not i60_avail else "peak 1h"
     with a3:
         with st.container(key=f"storm_tone_{a3_tone}_a3"):
             st.metric(
                 "Short-Term Rain (I15 / I60)",
-                f'{i15_disp} / {i60_in:.2f}"',
+                f"{i15_disp} / {i60_disp}",
                 a3_delta,
                 delta_color="off",
                 help=(
                     f"15-min (I15) and 60-min (I60: {i60_src}) Stone Office rain + live ridge gauges (`CHWC1`, `VTCC1`).  \n"
                     f"**Live thresholds:** {i15_help}; "
-                    f"peak 1h ({max_1h_in:.2f}\") is **{h1_pct:.0f}%** of {ffg_1h:.2f}\" 1h FFG.  \n"
+                    f"{pk_lbl} ({max_1h_in:.2f}\") is **{h1_pct:.0f}%** of {ffg_1h:.2f}\" 1h FFG.  \n"
                     f"Ridge rain often leads canyon creek response by **1–3 hrs**."
                 ),
             )

@@ -1618,7 +1618,15 @@ def load_all_dashboard_data():
     try:
         wl_client = WeatherLinkV2Client()
         live_obs = wl_client.fetch_current_observations(station_id=36966)
-        if isinstance(live_obs, dict) and live_obs.get("temp_c") is not None:
+        _live_dt = (
+            pd.to_datetime(live_obs.get("valid_time_utc"), utc=True, errors="coerce")
+            if isinstance(live_obs, dict)
+            else pd.NaT
+        )
+        _live_fresh = pd.isna(_live_dt) or (
+            (pd.Timestamp(datetime.now(timezone.utc)) - _live_dt).total_seconds() <= 5400.0
+        )
+        if isinstance(live_obs, dict) and live_obs.get("temp_c") is not None and _live_fresh:
             t_c_live = float(live_obs["temp_c"])
             rh_live = safe_float(live_obs.get("rh_pct"), 50.0)
             dew_live = live_obs.get("dewpoint_c")
