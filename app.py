@@ -2761,7 +2761,7 @@ def render_layman_forecast_view(
     future_fc_df = filter_future_horizon(future_fc_df, now_hour_utc)
 
     if everyday_status_line:
-        st.caption(everyday_status_line)
+        st.caption(everyday_status_line, unsafe_allow_html=True)
 
     wet_window_everyday = ""
     if not future_fc_df.empty and "mos_qpf_mm" in future_fc_df.columns:
@@ -3535,10 +3535,27 @@ else:
 
 if not obs_df.empty and "valid_time_utc" in obs_df.columns:
     _obs_short = f"{last_obs_dt.strftime('%b')} {last_obs_dt.day}, {int(last_obs_dt.strftime('%I'))}:{last_obs_dt.strftime('%M %p %Z')}"
-    _obs_state = "Live" if obs_age_min <= 90.0 else f"Delayed ({obs_age_min/60.0:.1f}h old)"
-    everyday_status_line = f"Stone Office (1,529 ft) · Observed {_obs_short} ({_obs_state}) · Forecast updated {fc_short_str}"
+    if obs_age_min <= 90.0:
+        _obs_dot, _obs_txt, _obs_state = "#10b981", "#059669", "Live"
+    elif obs_age_min <= 180.0:
+        _obs_dot, _obs_txt, _obs_state = "#f59e0b", "#d97706", f"Delayed {obs_age_min/60.0:.1f}h"
+    else:
+        _obs_dot, _obs_txt, _obs_state = "#ef4444", "#ef4444", f"Stale {obs_age_min/60.0:.1f}h"
+    _dot_html = (
+        f'<span style="display:inline-block;width:8px;height:8px;border-radius:50%;'
+        f'background:{_obs_dot};vertical-align:middle;margin:0 5px 2px 2px;"></span>'
+        f'<span style="color:{_obs_txt};font-weight:600;">{_obs_state}</span>'
+    )
+    everyday_status_line = (
+        f"Stone Office (1,529 ft) · {_dot_html} · Observed {_obs_short} · Forecast updated {fc_short_str}"
+    )
 else:
-    everyday_status_line = f"Stone Office (1,529 ft) · Awaiting live telemetry · Forecast updated {fc_short_str}"
+    _dot_html = (
+        '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;'
+        'background:#94a3b8;vertical-align:middle;margin:0 5px 2px 2px;"></span>'
+        '<span style="font-weight:600;">Awaiting live telemetry</span>'
+    )
+    everyday_status_line = f"Stone Office (1,529 ft) · {_dot_html} · Forecast updated {fc_short_str}"
 
 online_refs = [stid for stid, d in ref_dict.items() if d.get("online")]
 ref_banner_str = (
