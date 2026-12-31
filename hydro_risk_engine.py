@@ -145,7 +145,7 @@ TIER_METADATA: Dict[str, Dict[str, Any]] = {
         "creek_status": "BANKFULL / FLOOD STAGE — Footbridge overtopping & log-dam surge hazard",
         "recommended_action": (
             "CLOSE Tassajara Road immediately. Evacuate low-lying creek-bank structures and bathhouse "
-            "approaches, prohibit footbridge crossings, and activate TZMC Emergency Response Team."
+            "approaches, and prohibit footbridge crossings."
         ),
     },
 }
