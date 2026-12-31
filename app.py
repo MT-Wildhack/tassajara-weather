@@ -1651,8 +1651,16 @@ def load_all_dashboard_data():
                 ptrend_live = float(ptrend_live)
 
             _, today_mid_iso, _ = get_local_day_boundaries_utc(now_hour_utc)
+            obs_dt_utc = pd.to_datetime(now_hour_iso, utc=True)
+            mid_dt_utc = pd.to_datetime(today_mid_iso, utc=True)
+            expected_prior_today_hrs = max(
+                0, int(round((obs_dt_utc - mid_dt_utc).total_seconds() / 3600.0))
+            )
+
             existing_hr_rain = 0.0
             db_prior_today_mm = 0.0
+            db_prior_today_count = 0
+            db_prior_today_nulls = 0
             if not obs_df.empty and "valid_time_utc" in obs_df.columns:
                 cur_mask = obs_df["valid_time_utc"] == now_hour_iso
                 if cur_mask.any():
@@ -1662,45 +1670,88 @@ def load_all_dashboard_data():
                     & (obs_df["valid_time_utc"] < now_hour_iso)
                 )
                 if prior_mask.any():
-                    db_prior_today_mm = float(get_col(obs_df.loc[prior_mask], "precip_1hr_mm", 0.0).sum())
+                    prior_df = obs_df.loc[prior_mask]
+                    db_prior_today_mm = float(get_col(prior_df, "precip_1hr_mm", 0.0).sum())
+                    db_prior_today_count = int(prior_df["valid_time_utc"].nunique())
+                    db_prior_today_nulls = (
+                        int(prior_df["precip_1hr_mm"].isna().sum())
+                        if "precip_1hr_mm" in prior_df.columns
+                        else db_prior_today_count
+                    )
+
+            today_db_incomplete = (
+                db_prior_today_count < expected_prior_today_hrs
+                or db_prior_today_nulls > 0
+            )
 
             live_day_mm = safe_float(live_obs.get("precip_day_mm"), 0.0)
             live_yr_raw = live_obs.get("precip_year_mm")
             live_yr_mm = safe_float(live_yr_raw, np.nan) if live_yr_raw is not None else np.nan
             console_not_reset_at_midnight = False
+            prev_day_mid, prev_day_num = None, None
+            prev_obs_hour_iso = None
+            prev_reconnect_gap_hour_iso = None
             prev_day_val = 0.0
-            if now_hour_iso == today_mid_iso and Path(DB_PATH).exists():
+            if Path(DB_PATH).exists():
                 try:
                     with _connect_ro(DB_PATH) as conn_st:
                         st_rows = {
                             r[0]: (r[1], r[2])
                             for r in conn_st.execute(
                                 "SELECT key, val_text, val_num FROM ingest_state "
-                                "WHERE key IN ('last_console_rain_year_mm', 'last_console_rain_day_mm')"
+                                "WHERE key IN ('last_console_rain_year_mm', 'last_console_rain_day_mm', "
+                                "'last_obs_hour_iso', 'last_reconnect_gap_hour_iso')"
                             ).fetchall()
                         }
                     prev_day_mid, prev_day_num = st_rows.get("last_console_rain_day_mm", (None, None))
                     _, prev_yr_num = st_rows.get("last_console_rain_year_mm", (None, None))
-                    delta_yr = (
-                        round(live_yr_mm - float(prev_yr_num), 3)
-                        if (not math.isnan(live_yr_mm) and prev_yr_num is not None and live_yr_mm >= float(prev_yr_num))
-                        else None
-                    )
-                    if (
-                        prev_day_mid is not None
-                        and prev_day_mid != today_mid_iso
-                        and prev_day_num is not None
-                        and float(prev_day_num) > 0.0
-                        and live_day_mm >= float(prev_day_num)
-                        and (delta_yr is None or delta_yr < (live_day_mm - 0.01))
-                    ):
-                        console_not_reset_at_midnight = True
-                        prev_day_val = float(prev_day_num)
+                    prev_obs_hour_iso, _ = st_rows.get("last_obs_hour_iso", (None, None))
+                    prev_reconnect_gap_hour_iso, _ = st_rows.get("last_reconnect_gap_hour_iso", (None, None))
+                    if now_hour_iso == today_mid_iso:
+                        delta_yr = (
+                            round(live_yr_mm - float(prev_yr_num), 3)
+                            if (not math.isnan(live_yr_mm) and prev_yr_num is not None and live_yr_mm >= float(prev_yr_num))
+                            else None
+                        )
+                        if (
+                            prev_day_mid is not None
+                            and prev_day_mid != today_mid_iso
+                            and prev_day_num is not None
+                            and float(prev_day_num) > 0.0
+                            and live_day_mm >= float(prev_day_num)
+                            and (delta_yr is None or delta_yr < (live_day_mm - 0.01))
+                        ):
+                            console_not_reset_at_midnight = True
+                            prev_day_val = float(prev_day_num)
                 except Exception:
                     pass
 
+            obs_gap_h = (
+                (obs_dt_utc - pd.to_datetime(prev_obs_hour_iso, utc=True)).total_seconds() / 3600.0
+                if prev_obs_hour_iso is not None
+                else None
+            )
+            live_60m_mm = round(safe_float(live_obs.get("precip_60min_mm"), 0.0), 3)
+
             if console_not_reset_at_midnight:
                 console_this_hr_mm = round(max(0.0, live_day_mm - prev_day_val), 3)
+            elif (
+                prev_reconnect_gap_hour_iso == now_hour_iso
+                or (obs_gap_h is not None and obs_gap_h > 1.5 and now_hour_iso > today_mid_iso)
+            ):
+                # Multi-hour reconnect hour: never dump accumulated gap rain onto Now; use rolling 60m rain
+                console_this_hr_mm = live_60m_mm
+            elif (
+                today_db_incomplete
+                and prev_day_mid == today_mid_iso
+                and prev_day_num is not None
+            ):
+                # Earlier hours today are missing/NULLed: diff live daily total against last saved state
+                state_step_mm = round(max(0.0, live_day_mm - float(prev_day_num)), 3)
+                if obs_gap_h is not None and abs(obs_gap_h) < 0.01:
+                    console_this_hr_mm = round(existing_hr_rain + state_step_mm, 3)
+                else:
+                    console_this_hr_mm = state_step_mm
             else:
                 console_this_hr_mm = round(max(0.0, live_day_mm - db_prior_today_mm), 3)
             rain_1h_live = round(max(existing_hr_rain, console_this_hr_mm), 3)
