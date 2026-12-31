@@ -3458,51 +3458,7 @@ active_model_name = (
 if MODEL_PATH.exists() and not model_diag["model_loaded"]:
     st.warning(f"⚠️ MOS model artifact failed to load ({_cached_mos_err}); running analytical physics fallback.")
 
-with st.sidebar:
-    st.markdown("### TZMC MOS Architecture")
-    st.caption(
-        "Model Output Statistics (MOS) ensemble & 5-station Santa Lucia boundary-layer "
-        "diagnostics for Station 36966 (Stone Office Davis Vantage Pro2, 466 m MSL)."
-    )
-    st.metric(
-        "Model Artifact",
-        "Loaded (v1)" if model_diag["model_loaded"] else "Physics Mode",
-        f"{len(model_diag['feature_names']) or 30} physical predictors",
-        delta_color="off",
-        help="Indicates whether models/tassajara_mos_v1.joblib is loaded in memory.",
-    )
-    st.metric(
-        "OLS R² (Explained Bias)",
-        f"{model_diag['ols_r2']:.3f}" if not math.isnan(model_diag["ols_r2"]) else "N/A",
-        f"Adj R²: {model_diag['ols_adj_r2']:.3f} (n={model_diag['ols_nobs']})"
-        if not math.isnan(model_diag["ols_adj_r2"])
-        else "Awaiting paired rows",
-        delta_color="off",
-        help="Proportion of linear NWP temperature bias variance explained by the physical predictors.",
-    )
-    st.metric(
-        "Archive Wet Hours",
-        f"{archive_stats['wet_hours']} hrs",
-        f"Archive Rain: {mm_to_in(archive_stats['total_rain_mm']):.2f} in",
-        delta_color="off",
-        help="Total hours with tipping-bucket rainfall >= 0.254 mm in local_observations.",
-    )
-    st.metric(
-        "Flood & Road Tier",
-        f"{hydro_bundle['summary']['icon']} {hydro_bundle['summary']['alert_code']} (T{hydro_bundle['summary']['alert_tier']})",
-        f"API: {hydro_bundle['summary']['api_in']:.2f} in | C: {hydro_bundle['summary']['runoff_coeff_pct']:.0f}%",
-        delta_color="off",
-        help="Active 4-tier Flood & Tassajara Road Washout status driven by multi-day API and MOS QPF/P90.",
-    )
-    st.markdown("---")
-    st.markdown(
-        "**Santa Lucia Reference Array:**\n"
-        "- `CHWC1`: Chews Ridge (1,536 m)\n"
-        "- `VTCC1`: Ventana Cone (1,453 m)\n"
-        "- `CAHC1`: Hastings RAWS (546 m)\n"
-        "- `ASRC1`: Arroyo Seco RAWS (268 m)\n"
-        "- `PPSC1`: Big Sur RAWS (108 m)"
-    )
+
 
 st.markdown(
     '<div class="met-header-bar">'
@@ -3570,6 +3526,100 @@ ref_banner_str = (
         for stid, meta in REFERENCE_STATIONS.items()
     )
 )
+
+with st.sidebar:
+    st.markdown("### Field Guide & Station Health")
+    st.caption(f"Forecast cycle: {fc_short_str} · {len(online_refs)}/{len(REFERENCE_STATIONS)} reference stations live")
+    if st.button(
+        "Refresh Telemetry",
+        use_container_width=True,
+        help="Clear cached WeatherLink, RAWS, and MOS data and reload.",
+    ):
+        st.cache_data.clear()
+        st.rerun()
+
+    st.markdown("#### Station Health")
+    _sb_wx_dot, _sb_wx_state = (
+        (_obs_dot, _obs_state)
+        if (not obs_df.empty and "valid_time_utc" in obs_df.columns)
+        else ("#94a3b8", "Awaiting telemetry")
+    )
+    _radar_live = False
+    if isinstance(creek_bundle, dict):
+        _r_latest = creek_bundle.get("latest") or {}
+        if (isinstance(_r_latest, dict) and _r_latest.get("stage_ft") is not None) or creek_bundle.get("radar_online"):
+            _radar_live = True
+    _sb_rad_dot = "#10b981" if _radar_live else "#94a3b8"
+    _sb_rad_state = "Live" if _radar_live else "Pre-Install"
+
+    def _sb_row(dot_hex: str, label: str, sub: str, status: str) -> str:
+        return (
+            '<div style="display:flex;justify-content:space-between;align-items:baseline;'
+            'font-size:0.83rem;line-height:1.45;padding:2px 0;">'
+            f'<span><span style="display:inline-block;width:7px;height:7px;border-radius:50%;'
+            f'background:{dot_hex};margin-right:6px;vertical-align:middle;"></span>'
+            f'<strong>{label}</strong> <span style="opacity:0.72;">{sub}</span></span>'
+            f'<span style="opacity:0.85;white-space:nowrap;margin-left:8px;">{status}</span></div>'
+        )
+
+    _ref_names = {
+        "CHWC1": "Chews Ridge",
+        "VTCC1": "Ventana Cone",
+        "CAHC1": "Hastings",
+        "ASRC1": "Arroyo Seco",
+        "PPSC1": "Big Sur",
+    }
+    _sb_rows = [
+        _sb_row(_sb_wx_dot, "Stone Office", "(1,529 ft)", _sb_wx_state),
+        _sb_row(_sb_rad_dot, "Footbridge Radar", "(Creek)", _sb_rad_state),
+    ]
+    for _stid, _meta in REFERENCE_STATIONS.items():
+        _d = ref_dict.get(_stid, {})
+        _on = bool(_d.get("online"))
+        _elev_ft = int(round(float(_meta.get("elev_m", 0)) * 3.28084))
+        _t_c = safe_float(_d.get("temp_c"), np.nan)
+        _val = (f"{c_to_f(_t_c):.0f}°F" if pd.notna(_t_c) else "Live") if _on else "Stale"
+        _sb_rows.append(
+            _sb_row(
+                "#10b981" if _on else "#ef4444",
+                _stid,
+                f"· {_ref_names.get(_stid, _meta.get('name', _stid))} ({_elev_ft:,} ft)",
+                _val,
+            )
+        )
+    st.markdown("".join(_sb_rows), unsafe_allow_html=True)
+
+    st.markdown("---")
+    with st.expander("4-Tier Alert Key", expanded=True):
+        st.markdown(
+            "- 🟢 **Tier 0 (Normal):** Dry road; low runoff.\n"
+            "- 🟡 **Tier 1 (Advisory):** Wet dirt road; slick grades & minor rockfall.\n"
+            "- 🟠 **Tier 2 (Watch):** High runoff / debris risk; avoid non-essential travel.\n"
+            "- 🔴 **Tier 3 (Warning):** Flood or road washout hazard; stay clear of creek & road."
+        )
+
+    st.markdown(
+        "**Quick Links**\n"
+        "- [NWS Monterey (MTR)](https://www.weather.gov/mtr/)\n"
+        "- [USGS Arroyo Seco Gauge](https://waterdata.usgs.gov/monitoring-location/11152000/)\n"
+        "- [WeatherLink (Station 36966)](https://www.weatherlink.com/)\n"
+        "- [Monterey County Road Closures](https://www.countyofmonterey.gov/residents/alerts-notifications/road-conditions)"
+    )
+
+    with st.expander("MOS Model Diagnostics", expanded=False):
+        _ols_r2_s = f"{model_diag['ols_r2']:.3f}" if not math.isnan(model_diag["ols_r2"]) else "N/A"
+        _ols_adj_s = (
+            f"{model_diag['ols_adj_r2']:.3f} (n={model_diag['ols_nobs']})"
+            if not math.isnan(model_diag["ols_adj_r2"])
+            else "Awaiting paired rows"
+        )
+        st.markdown(
+            f"- **Engine:** `MOS_GBM_v4_DUAL` ({'Loaded' if model_diag['model_loaded'] else 'Physics Fallback'})\n"
+            f"- **Predictors:** {len(model_diag['feature_names']) or 30} physical features\n"
+            f"- **OLS R² / Adj:** {_ols_r2_s} / {_ols_adj_s}\n"
+            f"- **Archive Wet Hours:** {archive_stats['wet_hours']} hrs ({mm_to_in(archive_stats['total_rain_mm']):.2f}\")"
+        )
+
 
 
 
