@@ -169,10 +169,21 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
         prev_day_mid_iso, prev_console_day_mm = _get_state_num(conn, "last_console_rain_day_mm")
         _, prev_console_year_mm = _get_state_num(conn, "last_console_rain_year_mm")
         prev_obs_hour_iso, _ = _get_state_num(conn, "last_obs_hour_iso")
+        prev_reconnect_gap_hour_iso, _ = _get_state_num(conn, "last_reconnect_gap_hour_iso")
+
+        obs_dt_utc = pd.to_datetime(obs_hour_iso, utc=True)
+        mid_dt_utc = pd.to_datetime(today_mid_iso, utc=True)
+        obs_gap_h = (
+            (obs_dt_utc - pd.to_datetime(prev_obs_hour_iso, utc=True)).total_seconds() / 3600.0
+            if prev_obs_hour_iso is not None
+            else None
+        )
 
         prior_today_row = conn.execute(
             """
-            SELECT COALESCE(SUM(precip_1hr_mm), 0.0)
+            SELECT COALESCE(SUM(precip_1hr_mm), 0.0),
+                   COUNT(*),
+                   SUM(CASE WHEN precip_1hr_mm IS NULL THEN 1 ELSE 0 END)
             FROM local_observations
             WHERE valid_time_utc >= ?
               AND valid_time_utc < ?
@@ -180,6 +191,13 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
             (today_mid_iso, obs_hour_iso),
         ).fetchone()
         db_prior_today_mm = float(prior_today_row[0] or 0.0) if prior_today_row else 0.0
+        db_prior_today_count = int(prior_today_row[1] or 0) if prior_today_row else 0
+        db_prior_today_nulls = int(prior_today_row[2] or 0) if prior_today_row else 0
+        expected_prior_today_hrs = max(0, int(round((obs_dt_utc - mid_dt_utc).total_seconds() / 3600.0)))
+        today_db_incomplete = (
+            db_prior_today_count < expected_prior_today_hrs
+            or db_prior_today_nulls > 0
+        )
 
         delta_year_mm = (
             round(raw_console_year_mm - prev_console_year_mm, 3)
@@ -199,6 +217,18 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
         prior_hr_backcredit_mm = 0.0
         if console_not_reset_at_midnight:
             console_this_hr_mm = round(max(0.0, console_day_mm - prev_console_day_mm), 3)
+        elif (
+            today_db_incomplete
+            and prev_day_mid_iso == today_mid_iso
+            and prev_console_day_mm is not None
+        ):
+            # When earlier hours today are missing or NULLed after an outage, diff against
+            # the last saved console total instead of SUM(DB) so missing rain is not re-dumped.
+            state_step_mm = round(max(0.0, console_day_mm - prev_console_day_mm), 3)
+            if obs_gap_h is not None and abs(obs_gap_h) < 0.01:
+                console_this_hr_mm = round(hist_hr_rain + state_step_mm, 3)
+            else:
+                console_this_hr_mm = state_step_mm
         else:
             console_this_hr_mm = round(max(0.0, console_day_mm - db_prior_today_mm), 3)
             # Recover 23:06-23:59 local tips lost when console rain_day_mm resets at local midnight
@@ -210,11 +240,7 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
                 and delta_year_mm > (console_day_mm + 0.01)
                 and prev_obs_hour_iso is not None
             ):
-                gap_h = (
-                    pd.to_datetime(obs_hour_iso, utc=True)
-                    - pd.to_datetime(prev_obs_hour_iso, utc=True)
-                ).total_seconds() / 3600.0
-                if 0.5 <= gap_h <= 2.0:
+                if obs_gap_h is not None and 0.5 <= obs_gap_h <= 2.0:
                     prior_hr_backcredit_mm = round(delta_year_mm - console_day_mm, 3)
 
         if prior_hr_backcredit_mm > 0.0 and prev_obs_hour_iso is not None:
@@ -228,7 +254,37 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
                 (prior_hr_backcredit_mm, prev_obs_hour_iso),
             )
 
-        cur_hr_rain = round(max(hist_hr_rain, console_this_hr_mm), 3)
+        is_multi_hour_gap = (
+            obs_gap_h is not None
+            and obs_gap_h > 1.5
+            and (obs_hour_iso > today_mid_iso or console_not_reset_at_midnight)
+        )
+        same_hour_after_gap = (
+            obs_gap_h is not None
+            and abs(obs_gap_h) < 0.01
+            and prev_reconnect_gap_hour_iso == obs_hour_iso
+        )
+        is_lumped_reconnect_rain = (
+            existing_source != "WL_HISTORIC"
+            and (
+                (is_multi_hour_gap and console_this_hr_mm > 0.0)
+                or same_hour_after_gap
+            )
+        )
+
+        if is_lumped_reconnect_rain:
+            if is_multi_hour_gap:
+                logger.warning(
+                    f"Reconnect gap guard: {obs_gap_h:.1f}h telemetry gap before {obs_hour_iso} "
+                    f"with {console_this_hr_mm:.2f} mm ({console_this_hr_mm / 25.4:.2f} in) lumped diff; "
+                    f"storing precip_1hr_mm=NULL while advancing console baselines."
+                )
+            _set_state(conn, "last_reconnect_gap_hour_iso", obs_hour_iso, None, obs_hour_iso)
+            db_hr_rain = None
+            cur_hr_rain = round(clean_num(tass_obs.get("precip_60min_mm"), 0.0) or 0.0, 3)
+        else:
+            cur_hr_rain = round(max(hist_hr_rain, console_this_hr_mm), 3)
+            db_hr_rain = cur_hr_rain
 
         _set_state(conn, "last_console_rain_day_mm", today_mid_iso, console_day_mm, obs_hour_iso)
         if raw_console_year_mm is not None:
@@ -277,7 +333,7 @@ def ingest_live_observations_and_references(db_path: str = DB_PATH) -> Dict[str,
                     cur_wdir,
                     cur_mslp,
                     ptrend_3h,
-                    cur_hr_rain,
+                    db_hr_rain,
                     clean_num(tass_obs.get("solar_rad_wm2")),
                     clean_num(tass_obs.get("uv_index")),
                     diag.get("qc_flag", "OK"),
