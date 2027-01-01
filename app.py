@@ -4122,7 +4122,7 @@ else:
             f"BS: {mos_brier:.4f}",
             f"Window Rain — Obs: {obs_total_in:.2f} in | MOS: {mos_total_in:.2f} in",
             delta_color="off",
-            help="Brier Score and total accumulation comparison for the evaluation window.",
+            help="Measures hourly rain probability (PoP) accuracy vs. actual rain (≥0.01 in). Lower is better: 0.00 = perfect, <0.10 = sharp & reliable, 0.10–0.20 = solid skill, 0.25 = coin-flip (50% guess), 1.00 = always wrong. Sub-label compares total observed vs. MOS rainfall for the window.",
         )
 
         with st.expander(
